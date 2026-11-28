@@ -36,6 +36,7 @@ const MIGRATIONS: &[(&str, Migration)] = &[
     ("connect apps from their nostrconnect:// codes", nostrconnect_connections),
     ("mark signatures made from the console", console_signatures),
     ("group identities into departments", departments),
+    ("remember handled NIP-46 requests", nip46_handled_events),
 ];
 
 /// The version a fully migrated database is at.
@@ -632,5 +633,23 @@ fn departments(tx: &Transaction) -> anyhow::Result<()> {
     if count > 0 {
         info!("Made {} identity grants department memberships (#147)", count);
     }
+    Ok(())
+}
+
+/// 20. The id of every NIP-46 request the bunker has handled (#157), with its `created_at` (Unix
+///     seconds) and when it was handled. The relay client subscribes from a few minutes back and
+///     claims each request here before handling it, so a request a relay delivers again, before or
+///     after a restart, is handled once. Ids and times only, never content. Rows older than the
+///     window are pruned hourly. `IF NOT EXISTS`, so a database whose version was rewound re-runs
+///     this cleanly.
+fn nip46_handled_events(tx: &Transaction) -> anyhow::Result<()> {
+    tx.execute_batch(
+        "CREATE TABLE IF NOT EXISTS nip46_handled_events (
+            event_id TEXT PRIMARY KEY,
+            created_at INTEGER NOT NULL,
+            handled_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_nip46_handled_events_created_at ON nip46_handled_events (created_at);",
+    )?;
     Ok(())
 }

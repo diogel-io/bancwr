@@ -44,15 +44,26 @@ async fn current(state: &AppState) -> Result<RelaysResponse, ApiError> {
     let nip46_enabled = state.config.read().await.nip46_enabled;
     let relays = bunker_relays::effective_relays(state).await.map_err(database_error)?;
     let connected = connected_relays(state).await;
+    // Each relay's delivery checks (#157), as the health check reports them.
+    let delivery = match state.relay_handle().await {
+        Some(handle) => handle.delivery(),
+        None => Default::default(),
+    };
     Ok(RelaysResponse {
         source: relays.source,
         nip46_enabled,
         relays: relays
             .urls
             .into_iter()
-            .map(|url| RelayHealth {
-                connected: RelayUrl::parse(&url).map(|parsed| connected.contains(&parsed)).unwrap_or(false),
-                url,
+            .map(|url| {
+                let parsed = RelayUrl::parse(&url).ok();
+                let status = parsed.as_ref().and_then(|parsed| delivery.get(parsed));
+                RelayHealth {
+                    connected: parsed.as_ref().is_some_and(|parsed| connected.contains(parsed)),
+                    last_echo_at: status.and_then(|s| s.last_echo).map(|at| at.to_rfc3339()),
+                    delivering: status.and_then(|s| s.delivering),
+                    url,
+                }
             })
             .collect(),
     })

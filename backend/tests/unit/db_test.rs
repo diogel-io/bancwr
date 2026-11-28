@@ -630,3 +630,66 @@ fn tokens_are_listed_and_revoked_within_a_members_scope() {
     // Unscoped, as an administrator revokes, any.
     assert!(db.revoke_nip46_token_scoped(&his.id, None, None, now).unwrap());
 }
+
+// Handled NIP-46 requests (#157): each claimed once, kept across a reopen, pruned by created_at,
+// and never more than the cap, which refuses rather than forgetting one.
+mod handled_nip46_events {
+    use super::*;
+    use bunker::db::{Claim, MAX_NIP46_HANDLED_EVENTS};
+
+    fn id(n: u8) -> String {
+        format!("{:02x}", n).repeat(32)
+    }
+
+    #[test]
+    fn a_request_is_claimed_once_even_after_a_reopen() {
+        let file = NamedTempFile::new().unwrap();
+        let path = file.path().to_str().unwrap();
+        let db = Database::new(path).unwrap();
+        let now = Utc::now();
+        assert_eq!(db.claim_nip46_event(&id(1), 1_000, now).unwrap(), Claim::New);
+        assert_eq!(db.claim_nip46_event(&id(1), 1_000, now).unwrap(), Claim::Handled);
+        assert_eq!(db.claim_nip46_event(&id(2), 1_000, now).unwrap(), Claim::New);
+
+        drop(db);
+        let db = Database::new(path).unwrap();
+        assert_eq!(db.claim_nip46_event(&id(1), 1_000, now).unwrap(), Claim::Handled, "a restart forgets nothing");
+        assert_eq!(db.nip46_handled_event_count().unwrap(), 2);
+    }
+
+    #[test]
+    fn pruning_forgets_only_requests_created_before_the_cut_off() {
+        let db = Database::new(":memory:").unwrap();
+        let now = Utc::now();
+        db.claim_nip46_event(&id(1), 100, now).unwrap();
+        db.claim_nip46_event(&id(2), 200, now).unwrap();
+        db.claim_nip46_event(&id(3), 300, now).unwrap();
+
+        assert_eq!(db.prune_nip46_events(200).unwrap(), 1);
+        assert_eq!(db.nip46_handled_event_count().unwrap(), 2);
+        assert_eq!(db.claim_nip46_event(&id(2), 200, now).unwrap(), Claim::Handled, "kept: not before the cut-off");
+        assert_eq!(db.claim_nip46_event(&id(1), 100, now).unwrap(), Claim::New, "forgotten, so new again");
+    }
+
+    #[test]
+    fn at_the_cap_a_new_request_is_refused_and_nothing_is_forgotten() {
+        let file = NamedTempFile::new().unwrap();
+        let path = file.path().to_str().unwrap();
+        let db = Database::new(path).unwrap();
+        db.claim_nip46_event(&id(1), 1_000, Utc::now()).unwrap();
+        // Fill the table up to the cap directly: claiming 50,000 one at a time would be slow.
+        rusqlite::Connection::open(path)
+            .unwrap()
+            .execute(
+                "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ?1)
+                 INSERT INTO nip46_handled_events (event_id, created_at, handled_at) SELECT printf('fill-%d', i), 1000, '2026-01-01T00:00:00Z' FROM n",
+                rusqlite::params![MAX_NIP46_HANDLED_EVENTS - 1],
+            )
+            .unwrap();
+        assert_eq!(db.nip46_handled_event_count().unwrap(), MAX_NIP46_HANDLED_EVENTS);
+
+        assert_eq!(db.claim_nip46_event(&id(2), 1_000, Utc::now()).unwrap(), Claim::Full);
+        assert_eq!(db.claim_nip46_event(&id(1), 1_000, Utc::now()).unwrap(), Claim::Handled, "a handled one is still known");
+        assert_eq!(db.nip46_handled_event_count().unwrap(), MAX_NIP46_HANDLED_EVENTS);
+    }
+}

@@ -6,6 +6,7 @@ pub mod signer;
 pub mod server;
 pub mod db;
 pub mod relay;
+pub mod delivery;
 pub mod nip46;
 pub mod state;
 pub mod registry;

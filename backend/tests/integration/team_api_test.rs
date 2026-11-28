@@ -35,6 +35,8 @@ async fn setup_app_with_bunker_key() -> (String, reqwest::Client, String) {
         proxy_secret: None,
         approval_timeout_minutes: bunker::config::DEFAULT_APPROVAL_TIMEOUT_MINUTES,
         console_url: None,
+        relay_check_seconds: bunker::config::DEFAULT_RELAY_CHECK_SECONDS,
+        nip46_window_minutes: bunker::config::DEFAULT_NIP46_WINDOW_MINUTES,
     };
     let state = AppState::new(signer, db, config);
     let app = create_router(state);

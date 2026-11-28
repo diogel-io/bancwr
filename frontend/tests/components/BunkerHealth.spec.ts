@@ -83,6 +83,26 @@ describe('BunkerHealth', () => {
     expect(detail?.textContent).toMatch(/Last checked \d+ s ago/)
   })
 
+  it('names a relay that is connected but no longer delivering (#157)', async () => {
+    const quiet = {
+      name: 'relays',
+      status: 'warn' as const,
+      detail: '1 of 2 relays connected and delivering. Connected but not delivering: wss://b.example',
+      relays: [
+        { url: 'wss://a.example', connected: true, delivering: true, last_echo_at: new Date().toISOString() },
+        { url: 'wss://b.example', connected: true, delivering: false, last_echo_at: new Date(Date.now() - 600_000).toISOString() }
+      ]
+    }
+    const component = await mountWith({ state: 'degraded', checks: [quiet], checkedAt: Date.now() })
+    const detail = await openDetail(component)
+
+    expect(detail?.textContent).toContain('Connected but not delivering: wss://b.example')
+    expect(detail?.textContent).toContain('connected, not delivering')
+    const row = detail?.querySelector('[data-relay-tone="quiet"]')
+    expect(row?.textContent).toContain('wss://b.example')
+    expect(row?.getAttribute('title')).toBe('Last delivery check returned 10 minutes ago')
+  })
+
   it('says the bunker did not answer when the request failed', async () => {
     const component = await mountWith(cases[4]![1])
     const detail = await openDetail(component)
