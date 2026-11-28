@@ -243,9 +243,9 @@ mod requests {
         let request = sign_request(&app, &keys.public_key(), 0);
 
         // No relay takes the answer, so each call reports that; the request is still handled.
-        let _ = b.client.handle_nip46_request(request.clone(), false).await;
-        let _ = b.client.handle_nip46_request(request.clone(), false).await;
-        let _ = b.client.handle_nip46_request(request, true).await;
+        let _ = b.client.handle_nip46_request(request.clone(), false, None).await;
+        let _ = b.client.handle_nip46_request(request.clone(), false, None).await;
+        let _ = b.client.handle_nip46_request(request, true, None).await;
         assert_eq!(b.state.db.signature_count().unwrap(), 1);
         assert_eq!(b.state.db.nip46_handled_event_count().unwrap(), 1);
     }
@@ -258,17 +258,17 @@ mod requests {
         let first = bunker(&path, &keys).await;
         let app = connected_app(&first, &keys).await;
         let answered = sign_request(&app, &keys.public_key(), 60);
-        let _ = first.client.handle_nip46_request(answered.clone(), false).await;
+        let _ = first.client.handle_nip46_request(answered.clone(), false, None).await;
         assert_eq!(first.state.db.signature_count().unwrap(), 1);
         drop(first);
 
         // The restarted bunker's look-back brings the same event back, and a new one sent while it
         // was down.
         let second = bunker(&path, &keys).await;
-        let _ = second.client.handle_nip46_request(answered, false).await;
+        let _ = second.client.handle_nip46_request(answered, false, None).await;
         assert_eq!(second.state.db.signature_count().unwrap(), 1, "not signed a second time");
         let sent_meanwhile = sign_request(&app, &keys.public_key(), 120);
-        let _ = second.client.handle_nip46_request(sent_meanwhile, false).await;
+        let _ = second.client.handle_nip46_request(sent_meanwhile, false, None).await;
         assert_eq!(second.state.db.signature_count().unwrap(), 2, "a request inside the window is answered after the restart");
     }
 
@@ -282,13 +282,13 @@ mod requests {
         let ahead = bunker::relay::MAX_CLOCK_AHEAD_SECS as i64;
 
         for age in [window + 30, -(ahead + 30)] {
-            let _ = b.client.handle_nip46_request(sign_request(&app, &keys.public_key(), age), false).await;
+            let _ = b.client.handle_nip46_request(sign_request(&app, &keys.public_key(), age), false, None).await;
         }
         assert_eq!(b.state.db.signature_count().unwrap(), 0);
         assert_eq!(b.state.db.nip46_handled_event_count().unwrap(), 0, "ignored before anything is recorded");
 
         for age in [window - 30, -(ahead - 30)] {
-            let _ = b.client.handle_nip46_request(sign_request(&app, &keys.public_key(), age), false).await;
+            let _ = b.client.handle_nip46_request(sign_request(&app, &keys.public_key(), age), false, None).await;
         }
         assert_eq!(b.state.db.signature_count().unwrap(), 2, "just inside the window, both ends");
     }
@@ -308,10 +308,36 @@ mod requests {
             .sign_with_keys(&stranger)
             .unwrap();
 
-        b.client.handle_nip46_request(check, false).await.unwrap();
+        b.client.handle_nip46_request(check, false, None).await.unwrap();
         assert!(!b.state.db.is_nip46_client(&stranger.public_key().to_hex()).unwrap(), "its key is never recorded as a sender");
         assert_eq!(b.state.db.nip46_handled_event_count().unwrap(), 0);
         assert_eq!(b.state.db.signature_count().unwrap(), 0);
+    }
+
+    #[tokio::test]
+    async fn a_request_from_a_key_with_no_connection_is_never_claimed_so_no_stranger_can_fill_the_table() {
+        let dir = tempfile::tempdir().unwrap();
+        let keys = Keys::generate();
+        let b = bunker(dir.path().join("b.db").to_str().unwrap(), &keys).await;
+        let stranger = Keys::generate();
+        for _ in 0..5 {
+            let _ = b.client.handle_nip46_request(sign_request(&stranger, &keys.public_key(), 0), false, None).await;
+        }
+        assert_eq!(b.state.db.nip46_handled_event_count().unwrap(), 0);
+        assert_eq!(b.state.db.signature_count().unwrap(), 0, "refused: not connected");
+
+        // A connected app's requests are still claimed and answered.
+        let app = connected_app(&b, &keys).await;
+        let _ = b.client.handle_nip46_request(sign_request(&app, &keys.public_key(), 0), false, None).await;
+        assert_eq!(b.state.db.nip46_handled_event_count().unwrap(), 1);
+        assert_eq!(b.state.db.signature_count().unwrap(), 1);
+    }
+
+    #[test]
+    fn claims_are_kept_for_the_largest_window_whatever_window_is_in_force() {
+        let now = 1_800_000_000;
+        let largest = i64::from(*bunker::config::NIP46_WINDOW_MINUTES.end()) * 60;
+        assert_eq!(bunker::relay::oldest_claim_kept(now), now - largest - bunker::relay::MAX_CLOCK_AHEAD_SECS as i64);
     }
 
     #[tokio::test]
@@ -322,7 +348,7 @@ mod requests {
         let app = Keys::generate();
         let garbled = EventBuilder::new(Kind::from(NIP46_KIND), "not ciphertext").tag(Tag::public_key(keys.public_key())).sign_with_keys(&app).unwrap();
 
-        b.client.handle_nip46_request(garbled, false).await.unwrap();
+        b.client.handle_nip46_request(garbled, false, None).await.unwrap();
         assert_eq!(b.state.db.nip46_handled_event_count().unwrap(), 0, "not claimed, so a readable copy would still be handled");
     }
 }
@@ -352,7 +378,7 @@ mod delivery_tracker {
         assert!(tracker.start_round(&relays, &relays).is_empty());
         tracker.sent(a.clone(), check(1));
         assert_eq!(tracker.status(&a).unwrap().delivering, None, "not known until it echoes");
-        assert!(tracker.echoed(check(1), Utc::now()));
+        assert!(tracker.echoed(check(1), &a, Utc::now()));
         assert_eq!(tracker.status(&a).unwrap().delivering, Some(true));
 
         // Two rounds without an echo.
@@ -367,9 +393,29 @@ mod delivery_tracker {
 
         // A late echo of a check already given up on doesn't count; a new one does.
         tracker.sent(a.clone(), check(4));
-        assert!(!tracker.echoed(check(2), Utc::now()));
-        assert!(tracker.echoed(check(4), Utc::now()));
+        assert!(!tracker.echoed(check(2), &a, Utc::now()));
+        assert!(tracker.echoed(check(4), &a, Utc::now()));
         assert_eq!(tracker.status(&a).unwrap().delivering, Some(true));
+    }
+
+    #[test]
+    fn a_copy_of_a_check_through_another_relay_does_not_count_for_the_relay_it_was_sent_to() {
+        let (a, b) = (url("wss://a.example"), url("wss://b.example"));
+        let relays = vec![a.clone(), b.clone()];
+        let mut tracker = DeliveryTracker::new();
+        tracker.start_round(&relays, &relays);
+        tracker.sent(a.clone(), check(1));
+        tracker.echoed(check(1), &a, Utc::now());
+
+        // A's next check is silent on A, but someone republishes it on B.
+        tracker.start_round(&relays, &relays);
+        tracker.sent(a.clone(), check(2));
+        assert!(!tracker.echoed(check(2), &b, Utc::now()), "not A's echo");
+        tracker.start_round(&relays, &relays);
+        tracker.sent(a.clone(), check(3));
+        assert!(!tracker.echoed(check(3), &b, Utc::now()));
+        assert_eq!(tracker.start_round(&relays, &relays), vec![a.clone()], "A still missed both");
+        assert_eq!(tracker.status(&a).unwrap().delivering, Some(false));
     }
 
     #[test]
@@ -390,7 +436,7 @@ mod delivery_tracker {
         let mut tracker = DeliveryTracker::new();
         tracker.start_round(std::slice::from_ref(&a), std::slice::from_ref(&a));
         tracker.sent(a.clone(), check(1));
-        tracker.echoed(check(1), Utc::now());
+        tracker.echoed(check(1), &a, Utc::now());
         for n in 2..=5 {
             tracker.sent(a.clone(), check(n));
             assert!(tracker.start_round(&[], std::slice::from_ref(&a)).is_empty(), "the pool already reports it down");

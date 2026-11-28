@@ -636,20 +636,22 @@ fn departments(tx: &Transaction) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// 20. The id of every NIP-46 request the bunker has handled (#157), with its `created_at` (Unix
-///     seconds) and when it was handled. The relay client subscribes from a few minutes back and
-///     claims each request here before handling it, so a request a relay delivers again, before or
-///     after a restart, is handled once. Ids and times only, never content. Rows older than the
-///     window are pruned hourly. `IF NOT EXISTS`, so a database whose version was rewound re-runs
-///     this cleanly.
+/// 20. The id of every NIP-46 request from a connected app that the bunker has handled (#157),
+///     with its sender, its `created_at` (Unix seconds) and when it was handled. The relay client
+///     subscribes from a few minutes back and claims each such request here before handling it, so
+///     a request a relay delivers again, before or after a restart, is handled once. Ids, keys and
+///     times only, never content. Rows older than the largest window are pruned. `IF NOT EXISTS`,
+///     so a database whose version was rewound re-runs this cleanly.
 fn nip46_handled_events(tx: &Transaction) -> anyhow::Result<()> {
     tx.execute_batch(
         "CREATE TABLE IF NOT EXISTS nip46_handled_events (
             event_id TEXT PRIMARY KEY,
+            sender TEXT NOT NULL,
             created_at INTEGER NOT NULL,
             handled_at TEXT NOT NULL
         );
-        CREATE INDEX IF NOT EXISTS idx_nip46_handled_events_created_at ON nip46_handled_events (created_at);",
+        CREATE INDEX IF NOT EXISTS idx_nip46_handled_events_created_at ON nip46_handled_events (created_at);
+        CREATE INDEX IF NOT EXISTS idx_nip46_handled_events_sender ON nip46_handled_events (sender);",
     )?;
     Ok(())
 }

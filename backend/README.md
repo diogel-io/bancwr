@@ -164,7 +164,7 @@ never restarts the container.
 |-------|--------|--------|--------|
 | `signer` | signs and verifies a throwaway event, never published | | it cannot |
 | `database` | the audit log's table answers | | it does not |
-| `relays` | every NIP-46 relay is connected and delivering | some are, not all | none is, or NIP-46 is on with no relays |
+| `relays` | every NIP-46 relay is connected and none has stopped delivering (one not confirmed yet still passes) | some are, not all | none is, or NIP-46 is on with no relays |
 | `administrator` | an administrator is registered | none is, so nobody can manage the bunker (set `BANCWR_ADMIN_PUBKEY`) | the team could not be read |
 
 Any `fail` makes the bunker `unhealthy`; otherwise any `warn` makes it `degraded`. No relay
@@ -483,12 +483,21 @@ sent during a restart is still lost, and its app waits until its own timeout.
 
 **The replay guard.** A request whose `created_at` is more than the window in the past, or more than 5
 minutes in the future, is ignored, with a debug line in the log. An app whose clock is that far out
-can't use the bunker. Every other request is recorded in `nip46_handled_events` (its event id and
-times, never its content) before it is handled, so a request is handled once, however many relays
-deliver it and whether or not the bunker restarted in between. A crash between recording a request
-and answering it drops that request rather than answering it twice. Entries older than the window
-are pruned hourly. At most 50,000 are kept: past that, new requests are ignored and logged, rather
-than forgetting one that could then be replayed.
+can't use the bunker.
+
+Every request from a connected app is recorded in `nip46_handled_events` (its event id, sender and
+times, never its content) before it is handled, so it is handled once, however many relays deliver
+it and whether or not the bunker restarted in between. A crash between recording a request and
+answering it drops that request rather than answering it twice. A request from a key with no
+connection isn't recorded: the bunker refuses it whatever it asks, and a repeated `connect` finds
+its token used up. So nobody without a connection can add to the table.
+
+Entries are kept for the largest window any setting allows (60 minutes) plus the 5 minutes, so a
+restart with a larger window still finds them, and pruned hourly. At most 200,000 are kept, and at
+most 40,000 for one app, which is more than an app at the highest rate limit (600 a minute) sends
+in 65 minutes. At either limit, entries no window accepts any more are dropped first; if that
+isn't enough, the request is ignored and logged, rather than forgetting one that could then be
+replayed.
 
 ### Connecting an app (#53)
 Turning NIP-46 on connects nothing by itself: an app connects only with a **connection token** an

@@ -107,13 +107,16 @@ impl DeliveryTracker {
         self.checks.insert(check, relay);
     }
 
-    /// Records the echo of `check` at `now`. False when it isn't a check this tracker is waiting
-    /// for: one from before a restart, or one already answered.
-    pub fn echoed(&mut self, check: EventId, now: DateTime<Utc>) -> bool {
-        let Some(url) = self.checks.remove(&check) else {
+    /// Records the echo of `check`, received from `from` at `now`. False when it isn't a check this
+    /// tracker is waiting for from that relay: one from before a restart, one already answered, or
+    /// a copy of another relay's check that someone published here. A copy leaves the check
+    /// outstanding, so its own relay still misses it.
+    pub fn echoed(&mut self, check: EventId, from: &RelayUrl, now: DateTime<Utc>) -> bool {
+        if self.checks.get(&check) != Some(from) {
             return false;
-        };
-        if let Some(relay) = self.relays.get_mut(&url) {
+        }
+        self.checks.remove(&check);
+        if let Some(relay) = self.relays.get_mut(from) {
             relay.last_echo = Some(now);
             relay.misses = 0;
             relay.outstanding = None;

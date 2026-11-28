@@ -845,9 +845,9 @@ fn migrating_to_20_adds_the_table_of_handled_nip46_requests() {
 
     let db = Database::new(file.path().to_str().unwrap()).unwrap();
     assert_eq!(user_version(&file), LATEST_VERSION as i64);
-    assert_eq!(columns(&file, "nip46_handled_events"), vec!["event_id".to_string(), "created_at".to_string(), "handled_at".to_string()]);
+    assert_eq!(columns(&file, "nip46_handled_events"), vec!["event_id".to_string(), "sender".to_string(), "created_at".to_string(), "handled_at".to_string()]);
     assert_eq!(db.nip46_handled_event_count().unwrap(), 0);
-    db.claim_nip46_event(&"ab".repeat(32), 1_700_000_000, chrono::Utc::now()).unwrap();
+    db.claim_nip46_event(&"ab".repeat(32), &"cd".repeat(32), 1_700_000_000, 0, chrono::Utc::now()).unwrap();
 
     // Re-running it keeps what it recorded.
     drop(db);

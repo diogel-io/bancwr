@@ -400,10 +400,9 @@ async fn serve() -> anyhow::Result<()> {
     // Unset keeps everything. An expired connection is refused on its next request regardless;
     // this marks it, so the console and the audit log show it ended. The rate limiter's idle
     // buckets (#101) are dropped too, which only bounds memory. So are handled NIP-46 request ids
-    // older than the window (#157), which the relay client ignores anyway.
+    // older than the largest window any configuration accepts (#157), which no restart needs.
     let prune_db = state.db.clone();
     let prune_handler = state.nip46_handler.clone();
-    let handled_ids_kept = i64::from(config.nip46_window_minutes) * 60 + bunker::relay::MAX_CLOCK_AHEAD_SECS as i64;
     tokio::spawn(async move {
         let mut hourly = tokio::time::interval(std::time::Duration::from_secs(60 * 60));
         loop {
@@ -411,7 +410,7 @@ async fn serve() -> anyhow::Result<()> {
             bunker::nip46::expire_connections(&prune_db);
             bunker::logs_api::prune(&prune_db);
             prune_handler.sweep_rate_limits();
-            if let Err(e) = prune_db.prune_nip46_events(chrono::Utc::now().timestamp() - handled_ids_kept) {
+            if let Err(e) = prune_db.prune_nip46_events(bunker::relay::oldest_claim_kept(chrono::Utc::now().timestamp())) {
                 warn!("Failed to prune handled NIP-46 request ids: {}", e);
             }
         }

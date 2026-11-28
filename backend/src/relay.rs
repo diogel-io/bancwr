@@ -74,6 +74,14 @@ pub const MAX_CLOCK_AHEAD_SECS: u64 = 5 * 60;
 /// How long the delivery checker may take to connect to a relay before a round goes on without it.
 const CHECKER_CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 
+/// The oldest `created_at` (Unix seconds) whose claim must still be kept at `now` (#157): the
+/// largest window any configuration accepts, not the one in force, plus the clock allowance. A
+/// restart with a larger window then still finds every claim it could need.
+pub fn oldest_claim_kept(now: i64) -> i64 {
+    let largest_window = i64::from(*crate::config::NIP46_WINDOW_MINUTES.end()) * 60;
+    now - largest_window - MAX_CLOCK_AHEAD_SECS as i64
+}
+
 pub struct RelayClient {
     client: Client,
     state: AppState,
@@ -247,10 +255,10 @@ impl RelayHandle {
         self.delivery.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).statuses()
     }
 
-    /// Records a delivery check that came back (#157). False when it isn't one this run is waiting
-    /// for.
-    fn check_echoed(&self, check: EventId) -> bool {
-        self.delivery.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).echoed(check, chrono::Utc::now())
+    /// Records a delivery check that came back from `from` (#157). False when it isn't one this run
+    /// is waiting for from that relay.
+    fn check_echoed(&self, check: EventId, from: &RelayUrl) -> bool {
+        self.delivery.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).echoed(check, from, chrono::Utc::now())
     }
 
     /// One round of delivery checks (#157). Relays that have gone quiet are sent the subscription
@@ -285,8 +293,9 @@ impl RelayHandle {
     }
 
     /// Makes the checker's relays exactly `relays` (#157): the bunker's relays connected now.
-    /// A relay new to it gets a few seconds to connect; if it doesn't, its check this round is
-    /// missed, and a miss counts only once the relay has echoed before.
+    /// Each one the checker isn't connected to, new or one an earlier round failed to reach, gets a
+    /// few seconds to connect. If it doesn't, its check this round is missed, and a miss counts
+    /// only once the relay has echoed before.
     async fn sync_checker(&self, relays: &[RelayUrl]) {
         for url in self.checker.relays().await.keys().filter(|url| !relays.contains(url)) {
             if let Err(e) = self.checker.force_remove_relay(url.clone()).await {
@@ -294,10 +303,16 @@ impl RelayHandle {
             }
         }
         let held = self.checker.relays().await;
-        for url in relays.iter().filter(|url| !held.contains_key(*url)) {
-            if let Err(e) = self.checker.add_relay(url.clone()).await {
-                debug!("Could not add {} to the delivery checker: {}", url, e);
-                continue;
+        for url in relays {
+            match held.get(url) {
+                Some(relay) if relay.status() == RelayStatus::Connected => continue,
+                Some(_) => {}
+                None => {
+                    if let Err(e) = self.checker.add_relay(url.clone()).await {
+                        debug!("Could not add {} to the delivery checker: {}", url, e);
+                        continue;
+                    }
+                }
             }
             if let Err(e) = self.checker.try_connect_relay(url.clone(), CHECKER_CONNECT_TIMEOUT).await {
                 debug!("The delivery checker could not connect to {}: {}", url, e);
@@ -524,8 +539,8 @@ impl RelayClient {
                 },
             };
             match notification {
-                RelayPoolNotification::Event { event, .. } => {
-                    if let Err(e) = self.handle_nip46_request(*event, from_app_relay).await {
+                RelayPoolNotification::Event { relay_url, event, .. } => {
+                    if let Err(e) = self.handle_nip46_request(*event, from_app_relay, Some(&relay_url)).await {
                         error!("Error handling NIP-46 request: {}", e);
                     }
                 }
@@ -547,16 +562,25 @@ impl RelayClient {
     /// the relay sends; and a request already handled through the other client is not handled again.
     ///
     /// The order matters (#157). Delivery checks are dropped before anything is recorded, so their
-    /// keys never count as senders. The `created_at` window comes before decryption. An event is
-    /// remembered only once it has been decrypted, and claimed in the database before it is
-    /// handled.
-    pub async fn handle_nip46_request(&self, event: Event, from_app_relay: bool) -> anyhow::Result<()> {
+    /// keys never count as senders. The `created_at` window comes before decryption. A request from
+    /// a connected app is claimed in the database before it is handled. A request from any other
+    /// key isn't claimed, so no stranger can fill the table: the handler refuses it whatever it
+    /// asks, except `connect`, whose token is used up by the first. An event is remembered once it
+    /// is admitted, so one that couldn't be decrypted or claimed is tried again when it comes back.
+    ///
+    /// `relay` is the relay it came from, when known: a delivery check counts only from the relay
+    /// it was sent to.
+    pub async fn handle_nip46_request(&self, event: Event, from_app_relay: bool, relay: Option<&RelayUrl>) -> anyhow::Result<()> {
         if event.kind != Kind::from(NIP46_KIND) || self.state.keyring.identity_of(&event.pubkey).await.is_some() {
             return Ok(());
         }
         if delivery::is_delivery_check(&event) {
-            if !from_app_relay && !self.handle.check_echoed(event.id) {
-                debug!("Ignoring a relay delivery check {} that this run did not send", event.id);
+            let counted = match relay {
+                Some(relay) if !from_app_relay => self.handle.check_echoed(event.id, relay),
+                _ => false,
+            };
+            if !counted {
+                debug!("Ignoring a relay delivery check {} that this run did not send to that relay", event.id);
             }
             return Ok(());
         }
@@ -595,24 +619,37 @@ impl RelayClient {
                 return Ok(());
             }
         };
-        self.handle.remember(event.id);
-        // Handled once, before or after a restart (#157). Claimed before it is handled: a request
-        // that can't be claimed isn't handled.
-        match self.state.db.claim_nip46_event(&event.id.to_hex(), event.created_at.as_u64() as i64, chrono::Utc::now()) {
-            Ok(Claim::New) => {}
-            Ok(Claim::Handled) => {
-                debug!("Ignoring NIP-46 event {}: it was handled already", event.id);
-                return Ok(());
-            }
-            Ok(Claim::Full) => {
-                warn!("Ignoring NIP-46 event {} from {}: too many handled requests are kept to record another", event.id, event.pubkey);
-                return Ok(());
-            }
+        // Handled once, before or after a restart (#157). A connected app's request is claimed
+        // before it is handled: one that can't be claimed isn't handled, and isn't remembered, so
+        // a later copy is tried again.
+        let sender = event.pubkey.to_hex();
+        let connected = match self.state.db.active_nip46_connection(&sender) {
+            Ok(connection) => connection.is_some(),
             Err(e) => {
-                warn!("Failed to record NIP-46 event {} as handled, so it is ignored: {}", event.id, e);
+                warn!("Failed to read the NIP-46 connection of {}, so its request {} is ignored: {}", event.pubkey, event.id, e);
                 return Ok(());
+            }
+        };
+        if connected {
+            let now = chrono::Utc::now();
+            match self.state.db.claim_nip46_event(&event.id.to_hex(), &sender, event.created_at.as_u64() as i64, oldest_claim_kept(now.timestamp()), now) {
+                Ok(Claim::New) => {}
+                Ok(Claim::Handled) => {
+                    self.handle.remember(event.id);
+                    debug!("Ignoring NIP-46 event {}: it was handled already", event.id);
+                    return Ok(());
+                }
+                Ok(Claim::Full) => {
+                    warn!("Ignoring NIP-46 event {} from {}: too many of its handled requests are kept to record another", event.id, event.pubkey);
+                    return Ok(());
+                }
+                Err(e) => {
+                    warn!("Failed to record NIP-46 event {} as handled, so it is ignored: {}", event.id, e);
+                    return Ok(());
+                }
             }
         }
+        self.handle.remember(event.id);
         info!("Received NIP-46 request event: {}", event.id.to_hex());
         let request: Nip46Request = match serde_json::from_str(&decrypted) {
             Ok(request) => request,
