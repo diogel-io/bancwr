@@ -164,13 +164,17 @@ never restarts the container.
 |-------|--------|--------|--------|
 | `signer` | signs and verifies a throwaway event, never published | | it cannot |
 | `database` | the audit log's table answers | | it does not |
-| `relays` | every NIP-46 relay is connected | some are, not all | none is, or NIP-46 is on with no relays |
+| `relays` | every NIP-46 relay is connected and delivering | some are, not all | none is, or NIP-46 is on with no relays |
 | `administrator` | an administrator is registered | none is, so nobody can manage the bunker (set `BANCWR_ADMIN_PUBKEY`) | the team could not be read |
 
 Any `fail` makes the bunker `unhealthy`; otherwise any `warn` makes it `degraded`. No relay
 connected is a failure because NIP-46 is the bunker's only signing path. With NIP-46 off, the
 relay check is `disabled` and does not count. A relay still connecting counts as not connected, so
-for the first seconds after a start the relay check reads red.
+for the first seconds after a start the relay check reads red. A relay that is connected but has
+stopped returning the bunker's delivery checks counts as not delivering (#157, see
+[Delivery checks and the look-back](#delivery-checks-and-the-look-back-157)). Each relay in
+`checks[].relays` then has `last_echo_at`, when a check last came back, and `delivering`. Both are
+left out until a check has come back from that relay since the bunker started.
 
 The frontend reads a `warn` on `administrator` as "no administrator yet": a key that signs in but
 is not registered is then told how the first administrator is set, not to ask one (#74).
@@ -450,6 +454,41 @@ refused, with `{ "error", "message" }`, and nothing saved:
 An app learned the bunker's relays from its `bunker://` string. Removing a relay it uses cuts it off
 until it reconnects with a new string, which always carries the current list; the console warns
 before such a save. An app that asks `switch_relays` is told the current list (#148).
+
+Each relay in the `GET` answer also has `last_echo_at` and `delivering` once a delivery check has
+come back from it (#157), as in the status's relay check.
+
+### Delivery checks and the look-back (#157)
+A relay can keep its connection open and stop sending events, so the bunker looks connected while
+no request reaches it. And a request sent while the bunker restarts, or while a relay reconnects,
+used to be missed, because each subscription started at the moment it was made.
+
+**Delivery checks.** Every `BANCWR_RELAY_CHECK_SECONDS` (60 to 3600, default 180), the bunker sends
+each connected relay a kind 24133 event addressed to its primary identity. It's signed with a key
+made fresh each time the bunker starts, never one of the bunker's, and tagged
+`["t", "bancwr-delivery-check"]`. It goes out on a connection of its own, which doesn't
+authenticate with NIP-42, and the bunker expects it back through its NIP-46 subscription.
+
+- A relay that has returned a check and then misses 2 in a row is sent the subscription again, and
+  counts as not delivering until a check comes back. The bunker log has a warning each time.
+- A relay that has never returned a check isn't marked as failing. A relay that only takes events
+  from authenticated authors refuses the checks, and it may still deliver requests.
+- An event with the tag is never handled as a request, whoever sent it, and its key is never
+  recorded as a NIP-46 sender. Apps' own relays (#148) aren't checked.
+
+**The look-back.** Every subscription asks for requests from `BANCWR_NIP46_WINDOW_MINUTES` back (1 to
+60, default 10). Kind 24133 is ephemeral, and NIP-01 doesn't expect relays to store it, so this
+recovers a request only from a relay that keeps these events for a while. On other relays, a request
+sent during a restart is still lost, and its app waits until its own timeout.
+
+**The replay guard.** A request whose `created_at` is more than the window in the past, or more than 5
+minutes in the future, is ignored, with a debug line in the log. An app whose clock is that far out
+can't use the bunker. Every other request is recorded in `nip46_handled_events` (its event id and
+times, never its content) before it is handled, so a request is handled once, however many relays
+deliver it and whether or not the bunker restarted in between. A crash between recording a request
+and answering it drops that request rather than answering it twice. Entries older than the window
+are pruned hourly. At most 50,000 are kept: past that, new requests are ignored and logged, rather
+than forgetting one that could then be replayed.
 
 ### Connecting an app (#53)
 Turning NIP-46 on connects nothing by itself: an app connects only with a **connection token** an

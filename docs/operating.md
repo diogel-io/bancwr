@@ -488,6 +488,26 @@ default is 60 signing and encryption requests a minute with a burst of 20, and t
 - Each token and connection shows its limit. A limit cannot be changed: issue a new token.
 - Apps connected before the upgrade are limited to the default.
 
+## Relays that go quiet, and restarts
+
+The bunker checks every few minutes that each of its relays still delivers requests (#157). Under
+**Bunker health**, each relay shows whether it's connected and whether it's delivering.
+
+- **Connected, not delivering** means the relay kept its connection open but stopped returning the
+  bunker's checks. The bunker sends it the NIP-46 subscription again on its own, and the relay check
+  turns amber, or red if no relay is delivering. A relay that stays this way for long is worth
+  replacing under **Config**, **Bunker relays**.
+- **Connected, delivery not confirmed yet** is normal for the first few minutes after a start. A
+  relay that never leaves it is probably refusing the checks, which some relays do with events from
+  keys they don't know. It may still deliver requests, so it doesn't change the colour.
+- When the bunker restarts, it asks its relays for requests sent in the last 10 minutes
+  (`BANCWR_NIP46_WINDOW_MINUTES`). Many relays keep nothing of this kind, so don't rely on it: an app
+  whose request was missed retries or times out as before.
+- A request is answered once, even when several relays deliver it or the bunker restarts. Requests
+  more than 10 minutes old, or more than 5 minutes ahead of the bunker's clock, are ignored. Check the
+  host's clock if an app's requests are never answered.
+- `BANCWR_RELAY_CHECK_SECONDS` (60 to 3,600, default 180) sets how often the checks run.
+
 ## Apps that need approval
 
 A brand often wants a person to check what a bot or a member's app posts before it goes out (#102).
