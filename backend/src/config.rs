@@ -15,6 +15,10 @@ pub enum ConfigError {
     InvalidApprovalTimeout,
     #[error("BANCWR_CONSOLE_URL must be an https:// address, or http:// on localhost, with no path")]
     InvalidConsoleUrl,
+    #[error("BANCWR_RELAY_CHECK_SECONDS must be a whole number of seconds from 60 to 3600")]
+    InvalidRelayCheck,
+    #[error("BANCWR_NIP46_WINDOW_MINUTES must be a whole number of minutes from 1 to 60")]
+    InvalidNip46Window,
 }
 
 /// How long a request waiting for approval (#102) waits, by default and at most.
@@ -27,6 +31,34 @@ pub fn approval_timeout_minutes(value: Option<String>) -> Result<u32, ConfigErro
         None => Ok(DEFAULT_APPROVAL_TIMEOUT_MINUTES),
         Some(v) => v.parse::<u32>().ok().filter(|m| (1..=MAX_APPROVAL_TIMEOUT_MINUTES).contains(m)).ok_or(ConfigError::InvalidApprovalTimeout),
     }
+}
+
+/// How often each relay's delivery is checked (#157), by default and within these bounds.
+pub const DEFAULT_RELAY_CHECK_SECONDS: u32 = 180;
+pub const RELAY_CHECK_SECONDS: std::ops::RangeInclusive<u32> = 60..=3600;
+
+/// How far back a NIP-46 subscription starts, and the oldest `created_at` a request may have
+/// (#157), by default and within these bounds.
+pub const DEFAULT_NIP46_WINDOW_MINUTES: u32 = 10;
+pub const NIP46_WINDOW_MINUTES: std::ops::RangeInclusive<u32> = 1..=60;
+
+/// A whole number from an environment variable: unset or blank is `default`, anything else must
+/// parse and fall in `range`.
+fn bounded(value: Option<String>, default: u32, range: std::ops::RangeInclusive<u32>, error: ConfigError) -> Result<u32, ConfigError> {
+    match value.map(|v| v.trim().to_string()).filter(|v| !v.is_empty()) {
+        None => Ok(default),
+        Some(v) => v.parse::<u32>().ok().filter(|n| range.contains(n)).ok_or(error),
+    }
+}
+
+/// BANCWR_RELAY_CHECK_SECONDS (#157): unset or blank is the default, anything else 60 to 3600.
+pub fn relay_check_seconds(value: Option<String>) -> Result<u32, ConfigError> {
+    bounded(value, DEFAULT_RELAY_CHECK_SECONDS, RELAY_CHECK_SECONDS, ConfigError::InvalidRelayCheck)
+}
+
+/// BANCWR_NIP46_WINDOW_MINUTES (#157): unset or blank is the default, anything else 1 to 60.
+pub fn nip46_window_minutes(value: Option<String>) -> Result<u32, ConfigError> {
+    bounded(value, DEFAULT_NIP46_WINDOW_MINUTES, NIP46_WINDOW_MINUTES, ConfigError::InvalidNip46Window)
 }
 
 /// BANCWR_CONSOLE_URL (#102): the console's origin, so a request held for approval can point the
@@ -81,6 +113,11 @@ pub struct Config {
     /// BANCWR_CONSOLE_URL (#102): the console's origin, for the `auth_url` of a held request. Compose
     /// sets it from NUXT_SITE_ORIGIN. None: no `auth_url` is sent.
     pub console_url: Option<String>,
+    /// BANCWR_RELAY_CHECK_SECONDS (#157): how often each relay is sent a delivery check.
+    pub relay_check_seconds: u32,
+    /// BANCWR_NIP46_WINDOW_MINUTES (#157): how far back a NIP-46 subscription starts, and the
+    /// oldest `created_at` a request may have.
+    pub nip46_window_minutes: u32,
 }
 
 impl Config {
@@ -126,6 +163,8 @@ impl Config {
 
         let approval_timeout_minutes = approval_timeout_minutes(env::var("BANCWR_APPROVAL_TIMEOUT_MINUTES").ok())?;
         let console_url = console_url(env::var("BANCWR_CONSOLE_URL").ok())?;
+        let relay_check_seconds = relay_check_seconds(env::var("BANCWR_RELAY_CHECK_SECONDS").ok())?;
+        let nip46_window_minutes = nip46_window_minutes(env::var("BANCWR_NIP46_WINDOW_MINUTES").ok())?;
 
         Ok(Config {
             port,
@@ -137,6 +176,8 @@ impl Config {
             proxy_secret,
             approval_timeout_minutes,
             console_url,
+            relay_check_seconds,
+            nip46_window_minutes,
         })
     }
 }

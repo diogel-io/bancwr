@@ -8,12 +8,13 @@
 //! never raw error text, file paths or keys. Raw errors go to the bunker log.
 
 use crate::db::Database;
+use crate::delivery::DeliveryStatus;
 use crate::signer::Signer;
 use crate::state::AppState;
 use nostr::prelude::*;
 use nostr_relay_pool::RelayStatus;
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use tracing::warn;
 
 pub const SIGNER: &str = "signer";
@@ -48,6 +49,13 @@ pub enum Overall {
 pub struct RelayHealth {
     pub url: String,
     pub connected: bool,
+    /// When the relay last returned a delivery check (#157), RFC 3339. None: not this run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_echo_at: Option<String>,
+    /// Whether it is delivering NIP-46 requests (#157). None: not known yet, because it hasn't
+    /// returned a check this run. False: it did, then stopped.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delivering: Option<bool>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
@@ -141,6 +149,14 @@ pub fn check_administrator(db: &Database) -> Check {
 /// is red; some but not all is yellow. NIP-46 turned off is `disabled` and not counted (decided
 /// on #27).
 pub fn relay_check(enabled: bool, configured: &[String], connected: &HashSet<RelayUrl>) -> Check {
+    relay_check_with_delivery(enabled, configured, connected, &HashMap::new())
+}
+
+/// The relay check, with each relay's delivery (#157). A relay that is connected but has stopped
+/// returning the bunker's delivery checks counts as not delivering: amber while another relay
+/// still delivers, red when none does. A relay that hasn't returned a check yet is listed, but
+/// doesn't change the colour.
+pub fn relay_check_with_delivery(enabled: bool, configured: &[String], connected: &HashSet<RelayUrl>, delivery: &HashMap<RelayUrl, DeliveryStatus>) -> Check {
     if !enabled {
         return Check::new(RELAYS, CheckStatus::Disabled, "NIP-46 is turned off (NIP46_ENABLED), so no relays are used.");
     }
@@ -150,20 +166,38 @@ pub fn relay_check(enabled: bool, configured: &[String], connected: &HashSet<Rel
 
     let relays: Vec<RelayHealth> = configured
         .iter()
-        .map(|url| RelayHealth {
-            url: url.clone(),
-            connected: RelayUrl::parse(url).map(|url| connected.contains(&url)).unwrap_or(false),
+        .map(|url| {
+            let parsed = RelayUrl::parse(url).ok();
+            let status = parsed.as_ref().and_then(|url| delivery.get(url));
+            RelayHealth {
+                url: url.clone(),
+                connected: parsed.as_ref().is_some_and(|url| connected.contains(url)),
+                last_echo_at: status.and_then(|s| s.last_echo).map(|at| at.to_rfc3339()),
+                delivering: status.and_then(|s| s.delivering),
+            }
         })
         .collect();
-    let up = relays.iter().filter(|relay| relay.connected).count();
+    let quiet = |relay: &RelayHealth| relay.connected && relay.delivering == Some(false);
+    let up = relays.iter().filter(|relay| relay.connected && !quiet(relay)).count();
     let down: Vec<&str> = relays.iter().filter(|relay| !relay.connected).map(|relay| relay.url.as_str()).collect();
+    let silent: Vec<&str> = relays.iter().filter(|relay| quiet(relay)).map(|relay| relay.url.as_str()).collect();
+    let mut problems = Vec::new();
+    if !down.is_empty() {
+        problems.push(format!("Not connected: {}", down.join(", ")));
+    }
+    if !silent.is_empty() {
+        problems.push(format!("Connected but not delivering: {}", silent.join(", ")));
+    }
 
-    let (status, detail) = if down.is_empty() {
+    let (status, detail) = if problems.is_empty() {
         (CheckStatus::Pass, format!("All {} relays connected.", relays.len()))
+    } else if up == 0 && silent.is_empty() {
+        (CheckStatus::Fail, format!("No relay connected, so NIP-46 clients cannot reach the bunker. {}", problems.join(". ")))
     } else if up == 0 {
-        (CheckStatus::Fail, format!("No relay connected, so NIP-46 clients cannot reach the bunker. Not connected: {}", down.join(", ")))
+        (CheckStatus::Fail, format!("No relay is delivering requests, so NIP-46 clients cannot reach the bunker. {}", problems.join(". ")))
     } else {
-        (CheckStatus::Warn, format!("{} of {} relays connected. Not connected: {}", up, relays.len(), down.join(", ")))
+        let state = if silent.is_empty() { "connected" } else { "connected and delivering" };
+        (CheckStatus::Warn, format!("{} of {} relays {}. {}", up, relays.len(), state, problems.join(". ")))
     };
     Check { relays: Some(relays), ..Check::new(RELAYS, status, detail) }
 }
@@ -192,7 +226,11 @@ pub async fn check_relays(state: &AppState) -> Check {
             return Check::new(RELAYS, CheckStatus::Fail, "Could not read the bunker's relays. See the bunker log.");
         }
     };
-    relay_check(enabled, &configured, &connected_relays(state).await)
+    let delivery = match state.relay_handle().await {
+        Some(handle) => handle.delivery(),
+        None => HashMap::new(),
+    };
+    relay_check_with_delivery(enabled, &configured, &connected_relays(state).await, &delivery)
 }
 
 /// While locked, NIP-46 never starts (#94).

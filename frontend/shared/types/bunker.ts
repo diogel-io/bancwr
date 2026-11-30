@@ -11,6 +11,10 @@ export type CheckStatus = 'pass' | 'warn' | 'fail' | 'disabled'
 export interface RelayHealth {
   url: string
   connected: boolean
+  /** When the relay last returned a delivery check (#157), ISO time. Absent: not since the bunker started. */
+  last_echo_at?: string
+  /** Absent: not known yet. False: it returned checks before, then stopped (#157). */
+  delivering?: boolean
 }
 
 /** One of the bunker's health checks: `signer`, `database` or `relays`. */

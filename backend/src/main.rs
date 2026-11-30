@@ -399,7 +399,8 @@ async fn serve() -> anyhow::Result<()> {
     // The log retention policy (#96) and connection lifetimes (#98): applied at start, then hourly.
     // Unset keeps everything. An expired connection is refused on its next request regardless;
     // this marks it, so the console and the audit log show it ended. The rate limiter's idle
-    // buckets (#101) are dropped too, which only bounds memory.
+    // buckets (#101) are dropped too, which only bounds memory. So are handled NIP-46 request ids
+    // older than the largest window any configuration accepts (#157), which no restart needs.
     let prune_db = state.db.clone();
     let prune_handler = state.nip46_handler.clone();
     tokio::spawn(async move {
@@ -409,6 +410,9 @@ async fn serve() -> anyhow::Result<()> {
             bunker::nip46::expire_connections(&prune_db);
             bunker::logs_api::prune(&prune_db);
             prune_handler.sweep_rate_limits();
+            if let Err(e) = prune_db.prune_nip46_events(bunker::relay::oldest_claim_kept(chrono::Utc::now().timestamp())) {
+                warn!("Failed to prune handled NIP-46 request ids: {}", e);
+            }
         }
     });
 

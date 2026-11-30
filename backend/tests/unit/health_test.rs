@@ -37,6 +37,8 @@ fn bare_state(db: Database, nip46_enabled: bool, relay_urls: Vec<String>) -> App
         proxy_secret: None,
         approval_timeout_minutes: bunker::config::DEFAULT_APPROVAL_TIMEOUT_MINUTES,
         console_url: None,
+        relay_check_seconds: bunker::config::DEFAULT_RELAY_CHECK_SECONDS,
+        nip46_window_minutes: bunker::config::DEFAULT_NIP46_WINDOW_MINUTES,
     };
     AppState::new(Signer::new(keys.secret_key().clone()), db, config)
 }
@@ -232,4 +234,68 @@ fn a_locked_bunker_is_unhealthy_and_the_signer_says_why() {
     let off = health::locked_checks(reason, false, &db);
     assert_eq!(named(&off, health::RELAYS).status, CheckStatus::Disabled, "NIP-46 off is not a fault");
     assert_eq!(assess(&off), Overall::Unhealthy, "the signer still fails");
+}
+
+// Delivery (#157): a relay that is connected but has stopped returning the bunker's delivery
+// checks is amber, red when no relay delivers, and one not confirmed yet changes nothing.
+mod delivery {
+    use super::*;
+    use bunker::delivery::DeliveryStatus;
+    use bunker::health::relay_check_with_delivery;
+    use std::collections::HashMap;
+
+    fn url(s: &str) -> RelayUrl {
+        RelayUrl::parse(s).unwrap()
+    }
+
+    fn status(delivering: Option<bool>) -> DeliveryStatus {
+        DeliveryStatus { last_echo: delivering.map(|_| chrono::Utc::now()), delivering }
+    }
+
+    #[test]
+    fn a_quiet_relay_is_amber_while_another_delivers_and_red_when_none_does() {
+        let configured = vec!["wss://a.example".to_string(), "wss://b.example".to_string()];
+        let connected: HashSet<_> = [url("wss://a.example"), url("wss://b.example")].into();
+
+        let quiet: HashMap<_, _> = [(url("wss://a.example"), status(Some(true))), (url("wss://b.example"), status(Some(false)))].into();
+        let check = relay_check_with_delivery(true, &configured, &connected, &quiet);
+        assert_eq!(check.status, CheckStatus::Warn);
+        assert_eq!(check.detail, "1 of 2 relays connected and delivering. Connected but not delivering: wss://b.example");
+        let relays = check.relays.unwrap();
+        assert_eq!(relays[0].delivering, Some(true));
+        assert!(relays[0].last_echo_at.is_some());
+        assert_eq!(relays[1].delivering, Some(false));
+        assert!(relays[1].connected, "still connected: the socket is open");
+
+        let both: HashMap<_, _> = [(url("wss://a.example"), status(Some(false))), (url("wss://b.example"), status(Some(false)))].into();
+        let check = relay_check_with_delivery(true, &configured, &connected, &both);
+        assert_eq!(check.status, CheckStatus::Fail);
+        assert!(check.detail.starts_with("No relay is delivering requests"), "{}", check.detail);
+    }
+
+    #[test]
+    fn a_relay_not_confirmed_yet_does_not_change_the_colour() {
+        let configured = vec!["wss://a.example".to_string()];
+        let connected: HashSet<_> = [url("wss://a.example")].into();
+        let unknown: HashMap<_, _> = [(url("wss://a.example"), status(None))].into();
+
+        let check = relay_check_with_delivery(true, &configured, &connected, &unknown);
+        assert_eq!(check.status, CheckStatus::Pass);
+        let relay = &check.relays.unwrap()[0];
+        assert_eq!((relay.delivering, relay.last_echo_at.as_deref()), (None, None));
+
+        // And without any delivery record, the check reads as it always did.
+        assert_eq!(relay_check_with_delivery(true, &configured, &connected, &HashMap::new()), relay_check(true, &configured, &connected));
+    }
+
+    #[test]
+    fn a_relay_that_is_down_and_one_that_is_quiet_are_both_named() {
+        let configured = vec!["wss://a.example".to_string(), "wss://b.example".to_string(), "wss://c.example".to_string()];
+        let connected: HashSet<_> = [url("wss://a.example"), url("wss://b.example")].into();
+        let delivery: HashMap<_, _> = [(url("wss://b.example"), status(Some(false)))].into();
+
+        let check = relay_check_with_delivery(true, &configured, &connected, &delivery);
+        assert_eq!(check.status, CheckStatus::Warn);
+        assert_eq!(check.detail, "1 of 3 relays connected and delivering. Not connected: wss://c.example. Connected but not delivering: wss://b.example");
+    }
 }

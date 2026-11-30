@@ -50,6 +50,8 @@ async fn the_real_health_route_passes() {
         proxy_secret: Some("s".repeat(32)),
         approval_timeout_minutes: bunker::config::DEFAULT_APPROVAL_TIMEOUT_MINUTES,
         console_url: None,
+        relay_check_seconds: bunker::config::DEFAULT_RELAY_CHECK_SECONDS,
+        nip46_window_minutes: bunker::config::DEFAULT_NIP46_WINDOW_MINUTES,
     };
     let state = bunker::state::AppState::new(
         bunker::signer::Signer::new(keys.secret_key().clone()),

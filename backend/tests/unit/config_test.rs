@@ -146,3 +146,27 @@ fn the_console_url_is_an_https_origin_or_http_on_this_machine() {
         assert!(console_url(Some(bad.into())).is_err(), "{}", bad);
     }
 }
+
+#[test]
+fn relay_checks_default_to_every_180_seconds_and_must_be_60_to_3600() {
+    use bunker::config::relay_check_seconds;
+    assert_eq!(relay_check_seconds(None).unwrap(), 180);
+    assert_eq!(relay_check_seconds(Some(" ".into())).unwrap(), 180);
+    assert_eq!(relay_check_seconds(Some("60".into())).unwrap(), 60);
+    assert_eq!(relay_check_seconds(Some(" 3600 ".into())).unwrap(), 3600);
+    for bad in ["59", "3601", "0", "-1", "three", "90.5"] {
+        assert!(relay_check_seconds(Some(bad.into())).is_err(), "{}", bad);
+    }
+}
+
+#[test]
+fn the_nip46_window_defaults_to_10_minutes_and_must_be_1_to_60() {
+    use bunker::config::nip46_window_minutes;
+    assert_eq!(nip46_window_minutes(None).unwrap(), 10);
+    assert_eq!(nip46_window_minutes(Some("".into())).unwrap(), 10);
+    assert_eq!(nip46_window_minutes(Some("1".into())).unwrap(), 1);
+    assert_eq!(nip46_window_minutes(Some("60".into())).unwrap(), 60);
+    for bad in ["0", "61", "-10", "ten", "2.5"] {
+        assert!(nip46_window_minutes(Some(bad.into())).is_err(), "{}", bad);
+    }
+}

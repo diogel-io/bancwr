@@ -756,6 +756,27 @@ pub struct ClientMetadata {
 /// The most new NIP-46 sender keys recorded in any hour (`Database::record_nip46_sender`).
 pub const NEW_NIP46_SENDERS_PER_HOUR: i64 = 1000;
 
+/// The most NIP-46 request ids kept as handled (#157), in all and for one sender. A claim beyond
+/// either is refused rather than making room, because forgetting an id inside the window would let
+/// that request be replayed. Only connected apps claim, and the limit for one sender keeps a single
+/// app, however busy or compromised, from filling the table for the others. Claims are kept for 65
+/// minutes (`relay::oldest_claim_kept`), and the limit for one sender is above what an app at the
+/// highest rate limit (600 a minute, #101) sends in that time.
+pub const MAX_NIP46_HANDLED_EVENTS: i64 = 200_000;
+pub const MAX_NIP46_HANDLED_PER_SENDER: i64 = 40_000;
+
+/// What `Database::claim_nip46_event` found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Claim {
+    /// Not handled before: it is now claimed, and is to be handled.
+    New,
+    /// Already handled, before or after a restart.
+    Handled,
+    /// `MAX_NIP46_HANDLED_EVENTS` are kept already, or `MAX_NIP46_HANDLED_PER_SENDER` for this
+    /// sender, even after forgetting those past the window: not handled.
+    Full,
+}
+
 /// Why `redeem_nip46_token` refused a connection.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RedeemRefusal {
@@ -1502,6 +1523,50 @@ impl Database {
         }
         conn.execute("INSERT OR IGNORE INTO nip46_senders (pubkey, first_seen_at) VALUES (?1, ?2)", params![pubkey, db_time(now)])?;
         Ok(true)
+    }
+
+    /// Claims the NIP-46 request `event_id` (hex) from `sender` (hex) for handling (#157): `New`
+    /// once, `Handled` for every later copy, from any relay and across restarts. `created_at` is the
+    /// event's, in Unix seconds. Claimed before the request is handled, so a request is handled at
+    /// most once: a crash between the claim and the answer drops it.
+    ///
+    /// At a limit, the ids created before `expired_before` (Unix seconds), which no window accepts
+    /// any more, are forgotten first, and the claim is tried again.
+    pub fn claim_nip46_event(&self, event_id: &str, sender: &str, created_at: i64, expired_before: i64, now: DateTime<Utc>) -> anyhow::Result<Claim> {
+        let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("Lock error: {}", e))?;
+        let handled: bool = conn.query_row("SELECT EXISTS(SELECT 1 FROM nip46_handled_events WHERE event_id = ?1)", params![event_id], |row| row.get(0))?;
+        if handled {
+            return Ok(Claim::Handled);
+        }
+        let at_a_limit = |conn: &Connection| -> rusqlite::Result<bool> {
+            let kept: i64 = conn.query_row("SELECT COUNT(*) FROM nip46_handled_events", [], |row| row.get(0))?;
+            let theirs: i64 = conn.query_row("SELECT COUNT(*) FROM nip46_handled_events WHERE sender = ?1", params![sender], |row| row.get(0))?;
+            Ok(kept >= MAX_NIP46_HANDLED_EVENTS || theirs >= MAX_NIP46_HANDLED_PER_SENDER)
+        };
+        if at_a_limit(&conn)? {
+            conn.execute("DELETE FROM nip46_handled_events WHERE created_at < ?1", params![expired_before])?;
+            if at_a_limit(&conn)? {
+                return Ok(Claim::Full);
+            }
+        }
+        conn.execute(
+            "INSERT INTO nip46_handled_events (event_id, sender, created_at, handled_at) VALUES (?1, ?2, ?3, ?4)",
+            params![event_id, sender, created_at, db_time(now)],
+        )?;
+        Ok(Claim::New)
+    }
+
+    /// Forgets the handled NIP-46 requests (#157) whose `created_at` is before `before` (Unix
+    /// seconds): the relay client ignores them anyway. Returns how many were removed.
+    pub fn prune_nip46_events(&self, before: i64) -> anyhow::Result<usize> {
+        let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("Lock error: {}", e))?;
+        Ok(conn.execute("DELETE FROM nip46_handled_events WHERE created_at < ?1", params![before])?)
+    }
+
+    /// How many handled NIP-46 request ids are kept (#157).
+    pub fn nip46_handled_event_count(&self) -> anyhow::Result<i64> {
+        let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("Lock error: {}", e))?;
+        Ok(conn.query_row("SELECT COUNT(*) FROM nip46_handled_events", [], |row| row.get(0))?)
     }
 
     pub fn touch_nip46_connection(&self, id: &str, now: DateTime<Utc>) -> anyhow::Result<()> {

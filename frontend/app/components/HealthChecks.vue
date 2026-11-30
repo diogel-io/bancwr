@@ -1,6 +1,7 @@
 <script setup lang="ts">
 // Each health check and what needs attention (#28), for the navbar popover and the dashboard card.
 import type { CheckStatus, HealthCheck } from '#shared/types/bunker'
+import { relayState, type RelayTone } from '~/utils/relay-health'
 
 defineProps<{ checks: HealthCheck[] }>()
 
@@ -10,6 +11,12 @@ const BADGES: Record<CheckStatus, { label: string, color: 'success' | 'warning' 
   warn: { label: 'Needs attention', color: 'warning' },
   fail: { label: 'Failing', color: 'error' },
   disabled: { label: 'Off', color: 'neutral' }
+}
+// Each relay (#157): connected and delivering, connected but not delivering, or not connected.
+const TONES: Record<RelayTone, { icon: string, colour: string }> = {
+  ok: { icon: 'i-lucide-check', colour: 'text-success' },
+  quiet: { icon: 'i-lucide-circle-alert', colour: 'text-warning' },
+  down: { icon: 'i-lucide-x', colour: 'text-error' }
 }
 </script>
 
@@ -45,15 +52,17 @@ const BADGES: Record<CheckStatus, { label: string, color: 'success' | 'warning' 
           v-for="relay in check.relays"
           :key="relay.url"
           class="flex items-center gap-2"
+          :data-relay-tone="relayState(relay).tone"
+          :title="relayState(relay).lastCheck || undefined"
         >
           <UIcon
-            :name="relay.connected ? 'i-lucide-check' : 'i-lucide-x'"
-            :class="relay.connected ? 'text-success' : 'text-error'"
+            :name="TONES[relayState(relay).tone].icon"
+            :class="TONES[relayState(relay).tone].colour"
             class="size-3.5 shrink-0"
             aria-hidden="true"
           />
           <span class="font-mono break-all">{{ relay.url }}</span>
-          <span class="text-muted">{{ relay.connected ? 'connected' : 'not connected' }}</span>
+          <span class="text-muted">{{ relayState(relay).label }}</span>
         </li>
       </ul>
     </li>

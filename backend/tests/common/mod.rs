@@ -90,6 +90,8 @@ async fn spawn_full(enforced: bool, nip46_relays: Option<Vec<String>>, others: &
         proxy_secret: enforced.then(|| SECRET.to_string()),
         approval_timeout_minutes: bunker::config::DEFAULT_APPROVAL_TIMEOUT_MINUTES,
         console_url: None,
+        relay_check_seconds: bunker::config::DEFAULT_RELAY_CHECK_SECONDS,
+        nip46_window_minutes: bunker::config::DEFAULT_NIP46_WINDOW_MINUTES,
     };
     let others: Vec<Signer> = others.iter().map(|(_, keys)| Signer::new(keys.secret_key().clone())).collect();
     let state = AppState::with_identities(Signer::new(bunker.secret_key().clone()), others, db.clone(), config).with_root_key_file(&root_key_file);

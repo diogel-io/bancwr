@@ -630,3 +630,102 @@ fn tokens_are_listed_and_revoked_within_a_members_scope() {
     // Unscoped, as an administrator revokes, any.
     assert!(db.revoke_nip46_token_scoped(&his.id, None, None, now).unwrap());
 }
+
+// Handled NIP-46 requests (#157): each claimed once, kept across a reopen, pruned by created_at,
+// and never more than the cap, which refuses rather than forgetting one.
+mod handled_nip46_events {
+    use super::*;
+    use bunker::db::{Claim, MAX_NIP46_HANDLED_EVENTS, MAX_NIP46_HANDLED_PER_SENDER};
+
+    const SENDER: &str = "aa00000000000000000000000000000000000000000000000000000000000001";
+
+    fn id(n: u8) -> String {
+        format!("{:02x}", n).repeat(32)
+    }
+
+    #[test]
+    fn a_request_is_claimed_once_even_after_a_reopen() {
+        let file = NamedTempFile::new().unwrap();
+        let path = file.path().to_str().unwrap();
+        let db = Database::new(path).unwrap();
+        let now = Utc::now();
+        assert_eq!(db.claim_nip46_event(&id(1), SENDER, 1_000, 0, now).unwrap(), Claim::New);
+        assert_eq!(db.claim_nip46_event(&id(1), SENDER, 1_000, 0, now).unwrap(), Claim::Handled);
+        assert_eq!(db.claim_nip46_event(&id(2), SENDER, 1_000, 0, now).unwrap(), Claim::New);
+
+        drop(db);
+        let db = Database::new(path).unwrap();
+        assert_eq!(db.claim_nip46_event(&id(1), SENDER, 1_000, 0, now).unwrap(), Claim::Handled, "a restart forgets nothing");
+        assert_eq!(db.nip46_handled_event_count().unwrap(), 2);
+    }
+
+    #[test]
+    fn pruning_forgets_only_requests_created_before_the_cut_off() {
+        let db = Database::new(":memory:").unwrap();
+        let now = Utc::now();
+        db.claim_nip46_event(&id(1), SENDER, 100, 0, now).unwrap();
+        db.claim_nip46_event(&id(2), SENDER, 200, 0, now).unwrap();
+        db.claim_nip46_event(&id(3), SENDER, 300, 0, now).unwrap();
+
+        assert_eq!(db.prune_nip46_events(200).unwrap(), 1);
+        assert_eq!(db.nip46_handled_event_count().unwrap(), 2);
+        assert_eq!(db.claim_nip46_event(&id(2), SENDER, 200, 0, now).unwrap(), Claim::Handled, "kept: not before the cut-off");
+        assert_eq!(db.claim_nip46_event(&id(1), SENDER, 100, 0, now).unwrap(), Claim::New, "forgotten, so new again");
+    }
+
+    /// Fills the table with `count` claims by `sender`, created at `created_at`, directly: claiming
+    /// that many one at a time would be slow.
+    fn fill(path: &str, sender: &str, count: i64, created_at: i64) {
+        rusqlite::Connection::open(path)
+            .unwrap()
+            .execute(
+                "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ?1)
+                 INSERT INTO nip46_handled_events (event_id, sender, created_at, handled_at)
+                 SELECT printf('fill-%s-%d', ?2, i), ?2, ?3, '2026-01-01T00:00:00Z' FROM n",
+                rusqlite::params![count, sender, created_at],
+            )
+            .unwrap();
+    }
+
+    #[test]
+    fn one_sender_at_its_limit_is_refused_and_others_are_not() {
+        let file = NamedTempFile::new().unwrap();
+        let path = file.path().to_str().unwrap();
+        let db = Database::new(path).unwrap();
+        db.claim_nip46_event(&id(1), SENDER, 1_000, 0, Utc::now()).unwrap();
+        fill(path, SENDER, MAX_NIP46_HANDLED_PER_SENDER - 1, 1_000);
+
+        assert_eq!(db.claim_nip46_event(&id(2), SENDER, 1_000, 0, Utc::now()).unwrap(), Claim::Full);
+        assert_eq!(db.claim_nip46_event(&id(1), SENDER, 1_000, 0, Utc::now()).unwrap(), Claim::Handled, "a handled one is still known");
+        let other = "bb00000000000000000000000000000000000000000000000000000000000002";
+        assert_eq!(db.claim_nip46_event(&id(3), other, 1_000, 0, Utc::now()).unwrap(), Claim::New, "another app is unaffected");
+    }
+
+    #[test]
+    fn at_the_overall_limit_a_new_request_is_refused_and_nothing_inside_the_window_is_forgotten() {
+        let file = NamedTempFile::new().unwrap();
+        let path = file.path().to_str().unwrap();
+        let db = Database::new(path).unwrap();
+        // Spread over enough senders that none is at its own limit.
+        let senders = MAX_NIP46_HANDLED_EVENTS / MAX_NIP46_HANDLED_PER_SENDER;
+        for n in 0..senders {
+            fill(path, &format!("{:064x}", n + 100), MAX_NIP46_HANDLED_PER_SENDER - 1, 1_000);
+        }
+        fill(path, "cc", MAX_NIP46_HANDLED_EVENTS - senders * (MAX_NIP46_HANDLED_PER_SENDER - 1), 1_000);
+        assert_eq!(db.nip46_handled_event_count().unwrap(), MAX_NIP46_HANDLED_EVENTS);
+
+        assert_eq!(db.claim_nip46_event(&id(2), SENDER, 1_000, 1_000, Utc::now()).unwrap(), Claim::Full, "every claim is still inside the window");
+        assert_eq!(db.nip46_handled_event_count().unwrap(), MAX_NIP46_HANDLED_EVENTS);
+    }
+
+    #[test]
+    fn at_a_limit_claims_past_the_window_are_forgotten_to_make_room() {
+        let file = NamedTempFile::new().unwrap();
+        let path = file.path().to_str().unwrap();
+        let db = Database::new(path).unwrap();
+        fill(path, SENDER, MAX_NIP46_HANDLED_PER_SENDER, 500);
+
+        assert_eq!(db.claim_nip46_event(&id(1), SENDER, 1_000, 600, Utc::now()).unwrap(), Claim::New);
+        assert_eq!(db.nip46_handled_event_count().unwrap(), 1, "only the claims no window accepts were forgotten");
+    }
+}

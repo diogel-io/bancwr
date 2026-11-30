@@ -27,7 +27,22 @@
 //! anyway (B4). `sync_app_relays` makes them match the active connections; a relay that is also
 //! one of the bunker's is used through the bunker's own client. A request that reaches the bunker
 //! through both clients is handled once.
+//!
+//! Requests sent while the bunker was restarting or a relay was reconnecting (#157): every
+//! subscription starts `BANCWR_NIP46_WINDOW_MINUTES` back, so a relay that keeps kind 24133 events
+//! for a while hands them over. Kind 24133 is ephemeral (NIP-01), so many relays keep nothing, and
+//! a request sent to one of those during a restart is still lost. The look-back comes with a
+//! replay guard. A request whose `created_at` is older than the window, or more than
+//! `MAX_CLOCK_AHEAD_SECS` ahead, is ignored. Every other request is claimed in the database
+//! (`Database::claim_nip46_event`) before it is handled, so it is handled once, whichever relay
+//! delivers it and however often, before or after a restart.
+//!
+//! Each of the bunker's relays is also sent a delivery check every `BANCWR_RELAY_CHECK_SECONDS`
+//! (#157, `delivery.rs`). A relay that stops echoing is sent the subscription again, and the
+//! health check reports it as connected but not delivering.
 use crate::approvals::Scheme;
+use crate::db::Claim;
+use crate::delivery::{self, DeliveryStatus, DeliveryTracker};
 use crate::nip46::{LaterReply, Nip46Outcome, Nip46Request, Nip46Response};
 use crate::signer::Signer;
 use crate::state::AppState;
@@ -37,7 +52,7 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::broadcast::error::RecvError;
 use tokio::sync::Mutex;
-use tracing::{error, info, warn};
+use tracing::{debug, error, info, warn};
 
 /// NIP-46 request and response kind.
 pub const NIP46_KIND: u16 = 24133;
@@ -49,9 +64,23 @@ const SUBSCRIPTION_ID: &str = "bancwr-nip46";
 const APP_SUBSCRIPTION_ID: &str = "bancwr-nip46-apps";
 /// How long connecting to an app's relay may take before the `connect` response is sent anyway.
 const APP_RELAY_CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
-/// How many recent request ids are remembered, so one that arrives through both clients is
-/// handled once.
+/// How many recent request ids are remembered in memory, so one that arrives through both
+/// clients, or from several relays, is dropped before it is decrypted again. The database claim
+/// (#157) is what makes a request handled once; this only saves the work.
 const SEEN_EVENTS: usize = 4096;
+/// How far ahead of the bunker's clock a request's `created_at` may be (#157). Further ahead, it
+/// is ignored.
+pub const MAX_CLOCK_AHEAD_SECS: u64 = 5 * 60;
+/// How long the delivery checker may take to connect to a relay before a round goes on without it.
+const CHECKER_CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// The oldest `created_at` (Unix seconds) whose claim must still be kept at `now` (#157): the
+/// largest window any configuration accepts, not the one in force, plus the clock allowance. A
+/// restart with a larger window then still finds every claim it could need.
+pub fn oldest_claim_kept(now: i64) -> i64 {
+    let largest_window = i64::from(*crate::config::NIP46_WINDOW_MINUTES.end()) * 60;
+    now - largest_window - MAX_CLOCK_AHEAD_SECS as i64
+}
 
 pub struct RelayClient {
     client: Client,
@@ -77,12 +106,27 @@ pub struct RelayHandle {
     routes: Arc<std::sync::RwLock<HashMap<PublicKey, Vec<RelayUrl>>>>,
     /// Recent request ids, oldest first.
     seen: Arc<std::sync::Mutex<(HashSet<EventId>, VecDeque<EventId>)>>,
+    /// How far back each subscription starts, and the oldest `created_at` a request may have
+    /// (#157), in seconds.
+    window_secs: u64,
+    /// The key this run signs its delivery checks with (#157). Never one of the bunker's.
+    check_keys: Keys,
+    /// Sends the delivery checks (#157), on a connection of its own to each of the bunker's relays.
+    /// The bunker's client can't: it remembers every event it sends, so it would drop the echo as
+    /// one it has seen. No signer, and NIP-42 AUTH off, so it never authenticates as the bunker.
+    checker: Client,
+    /// Each relay's delivery checks and echoes (#157). The lock is never held across an await.
+    delivery: Arc<std::sync::Mutex<DeliveryTracker>>,
 }
 
 impl RelayHandle {
-    fn new(client: Client, identities: Vec<PublicKey>) -> Self {
+    fn new(client: Client, identities: Vec<PublicKey>, window_secs: u64) -> Self {
         let apps = Client::builder().opts(Options::new().automatic_authentication(false)).build();
         Self {
+            window_secs,
+            check_keys: Keys::generate(),
+            checker: Client::builder().opts(Options::new().automatic_authentication(false)).build(),
+            delivery: Arc::new(std::sync::Mutex::new(DeliveryTracker::new())),
             client,
             identities: Arc::new(std::sync::RwLock::new(identities)),
             changing: Arc::new(Mutex::new(())),
@@ -162,12 +206,18 @@ impl RelayHandle {
         self.routes.read().unwrap_or_else(|poisoned| poisoned.into_inner()).contains_key(client)
     }
 
-    /// Whether `id` was seen before; remembers it either way.
+    /// Whether `id` was remembered by `remember`.
     fn seen_before(&self, id: EventId) -> bool {
+        self.seen.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).0.contains(&id)
+    }
+
+    /// Remembers `id`, once it was read: an event that couldn't be decrypted isn't remembered, so a
+    /// later valid copy of it is still handled (#157).
+    fn remember(&self, id: EventId) {
         let mut seen = self.seen.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         let (set, order) = &mut *seen;
         if !set.insert(id) {
-            return true;
+            return;
         }
         order.push_back(id);
         if order.len() > SEEN_EVENTS {
@@ -175,7 +225,118 @@ impl RelayHandle {
                 set.remove(&oldest);
             }
         }
-        false
+    }
+
+    /// The `since` of every NIP-46 subscription (#157): the window back from now.
+    fn since(&self) -> Timestamp {
+        Timestamp::from(Timestamp::now().as_u64().saturating_sub(self.window_secs))
+    }
+
+    /// The bunker's NIP-46 subscription, for the identities it holds now.
+    fn filter(&self) -> Filter {
+        Filter::new().kind(Kind::from(NIP46_KIND)).pubkeys(self.identities()).since(self.since())
+    }
+
+    /// Why a request's `created_at` is outside the window (#157), or None when it is inside.
+    fn outside_window(&self, created_at: Timestamp) -> Option<&'static str> {
+        let now = Timestamp::now().as_u64();
+        let created_at = created_at.as_u64();
+        if created_at < now.saturating_sub(self.window_secs) {
+            Some("older than the window")
+        } else if created_at > now + MAX_CLOCK_AHEAD_SECS {
+            Some("too far in the future")
+        } else {
+            None
+        }
+    }
+
+    /// Each relay's delivery, as the delivery checks found it this run (#157).
+    pub fn delivery(&self) -> HashMap<RelayUrl, DeliveryStatus> {
+        self.delivery.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).statuses()
+    }
+
+    /// Records a delivery check that came back from `from` (#157). False when it isn't one this run
+    /// is waiting for from that relay.
+    fn check_echoed(&self, check: EventId, from: &RelayUrl) -> bool {
+        self.delivery.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).echoed(check, from, chrono::Utc::now())
+    }
+
+    /// One round of delivery checks (#157). Relays that have gone quiet are sent the subscription
+    /// again, then every connected relay is sent a new check, from this run's own key, addressed to
+    /// the bunker's primary identity. A check that can't be sent is simply missed.
+    pub async fn check_delivery(&self) {
+        let relays = self.client.relays().await;
+        let known: Vec<RelayUrl> = relays.keys().cloned().collect();
+        let connected: Vec<RelayUrl> = relays.iter().filter(|(_, relay)| relay.status() == RelayStatus::Connected).map(|(url, _)| url.clone()).collect();
+        let resubscribe = self.delivery.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).start_round(&connected, &known);
+        for url in resubscribe {
+            warn!("Relay {} is connected but has stopped returning the bunker's delivery checks; sending the NIP-46 subscription to it again", url);
+            self.resubscribe_to(url).await;
+        }
+        self.sync_checker(&connected).await;
+        let Some(bunker) = self.identities().first().copied() else {
+            return;
+        };
+        for url in connected {
+            let check = match self.delivery_check(bunker) {
+                Ok(check) => check,
+                Err(e) => {
+                    warn!("Could not build a relay delivery check: {}", e);
+                    return;
+                }
+            };
+            self.delivery.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).sent(url.clone(), check.id);
+            if let Err(e) = self.checker.send_event_to([url.clone()], check).await {
+                debug!("Relay {} did not take the bunker's delivery check: {}", url, e);
+            }
+        }
+    }
+
+    /// Makes the checker's relays exactly `relays` (#157): the bunker's relays connected now.
+    /// Each one the checker isn't connected to, new or one an earlier round failed to reach, gets a
+    /// few seconds to connect. If it doesn't, its check this round is missed, and a miss counts
+    /// only once the relay has echoed before.
+    async fn sync_checker(&self, relays: &[RelayUrl]) {
+        for url in self.checker.relays().await.keys().filter(|url| !relays.contains(url)) {
+            if let Err(e) = self.checker.force_remove_relay(url.clone()).await {
+                debug!("Could not drop {} from the delivery checker: {}", url, e);
+            }
+        }
+        let held = self.checker.relays().await;
+        for url in relays {
+            match held.get(url) {
+                Some(relay) if relay.status() == RelayStatus::Connected => continue,
+                Some(_) => {}
+                None => {
+                    if let Err(e) = self.checker.add_relay(url.clone()).await {
+                        debug!("Could not add {} to the delivery checker: {}", url, e);
+                        continue;
+                    }
+                }
+            }
+            if let Err(e) = self.checker.try_connect_relay(url.clone(), CHECKER_CONNECT_TIMEOUT).await {
+                debug!("The delivery checker could not connect to {}: {}", url, e);
+            }
+        }
+    }
+
+    /// A delivery check (#157): kind 24133 from this run's key to `bunker`, NIP-44 encrypted as a
+    /// request would be, so a relay treats it as NIP-46 traffic, and tagged so it is never handled
+    /// as one.
+    fn delivery_check(&self, bunker: PublicKey) -> anyhow::Result<Event> {
+        let content = nip44::encrypt(self.check_keys.secret_key(), &bunker, "bancwr delivery check", nip44::Version::V2)?;
+        Ok(EventBuilder::new(Kind::from(NIP46_KIND), content)
+            .tag(Tag::public_key(bunker))
+            .tag(Tag::hashtag(delivery::DELIVERY_CHECK_TAG))
+            .sign_with_keys(&self.check_keys)?)
+    }
+
+    /// Sends the NIP-46 subscription to `url` only, replacing the one it holds (#157).
+    async fn resubscribe_to(&self, url: RelayUrl) {
+        let _changing = self.changing.lock().await;
+        if let Err(e) = self.client.subscribe_with_id_to([url.clone()], SubscriptionId::new(SUBSCRIPTION_ID), self.filter(), None).await {
+            warn!("Could not send the NIP-46 subscription to {} again: {}", url, e);
+        }
     }
 
     /// Makes the apps' relays exactly those of `routes` (#148): each app connected from its own
@@ -225,7 +386,7 @@ impl RelayHandle {
             self.apps.unsubscribe_all().await;
             return Ok(());
         }
-        let filter = Filter::new().kind(Kind::from(NIP46_KIND)).authors(authors).pubkeys(self.identities()).since(Timestamp::now());
+        let filter = Filter::new().kind(Kind::from(NIP46_KIND)).authors(authors).pubkeys(self.identities()).since(self.since());
         if let Err(e) = self.apps.subscribe_with_id(id, filter, None).await {
             warn!("Could not send the NIP-46 subscription to any app's relay yet: {}", e);
         }
@@ -271,12 +432,12 @@ impl RelayHandle {
         self.identities.read().unwrap_or_else(|poisoned| poisoned.into_inner()).clone()
     }
 
-    /// The NIP-46 requests addressed to the bunker, from now on. Kept as the pool's subscription,
+    /// The NIP-46 requests addressed to the bunker, from the window back (#157). Kept as the pool's subscription,
     /// which relays added later inherit, so it is saved even while there are no relays to send it
     /// to (the client's `subscribe` would refuse with no relays).
     async fn subscribe(&self) -> anyhow::Result<()> {
         let id = SubscriptionId::new(SUBSCRIPTION_ID);
-        let filter = Filter::new().kind(Kind::from(NIP46_KIND)).pubkeys(self.identities()).since(Timestamp::now());
+        let filter = self.filter();
         if self.client.relays().await.is_empty() {
             self.client.pool().save_subscription(id, filter).await;
             return Ok(());
@@ -309,7 +470,8 @@ impl RelayClient {
         // So /api/bunker/status can report which relays are connected (#27).
         state.set_relay_pool(client.pool().clone()).await;
         // So a list saved in the console applies at once (#78).
-        let handle = RelayHandle::new(client.clone(), identities);
+        let window_secs = u64::from(state.config.read().await.nip46_window_minutes) * 60;
+        let handle = RelayHandle::new(client.clone(), identities, window_secs);
         state.set_relay_handle(handle.clone()).await;
 
         Ok(Self { client, state, handle })
@@ -338,6 +500,21 @@ impl RelayClient {
         // Apps that connected from their own codes before a restart (#148).
         sync_app_relays(&self.state).await;
 
+        // Delivery checks (#157): the first round goes out at once, then every
+        // BANCWR_RELAY_CHECK_SECONDS. They stop when this loop does.
+        let every = Duration::from_secs(self.state.config.read().await.relay_check_seconds.into());
+        let checks = {
+            let handle = self.handle.clone();
+            tokio::spawn(async move {
+                let mut interval = tokio::time::interval(every);
+                interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+                loop {
+                    interval.tick().await;
+                    handle.check_delivery().await;
+                }
+            })
+        };
+
         let mut apps_open = true;
         loop {
             let (notification, from_app_relay) = tokio::select! {
@@ -362,8 +539,8 @@ impl RelayClient {
                 },
             };
             match notification {
-                RelayPoolNotification::Event { event, .. } => {
-                    if let Err(e) = self.handle_nip46_request(*event, from_app_relay).await {
+                RelayPoolNotification::Event { relay_url, event, .. } => {
+                    if let Err(e) = self.handle_nip46_request(*event, from_app_relay, Some(&relay_url)).await {
                         error!("Error handling NIP-46 request: {}", e);
                     }
                 }
@@ -374,6 +551,8 @@ impl RelayClient {
             }
         }
 
+        checks.abort();
+        self.handle.checker.shutdown().await;
         Ok(())
     }
 
@@ -381,8 +560,32 @@ impl RelayClient {
     /// bunker's identities and readable with its key, are requests: the bunker's own responses (the
     /// same kind) are ignored. On an app's relay (#148), only the routed apps are heard, whatever
     /// the relay sends; and a request already handled through the other client is not handled again.
-    async fn handle_nip46_request(&self, event: Event, from_app_relay: bool) -> anyhow::Result<()> {
+    ///
+    /// The order matters (#157). Delivery checks are dropped before anything is recorded, so their
+    /// keys never count as senders. The `created_at` window comes before decryption. A request from
+    /// a connected app is claimed in the database before it is handled. A request from any other
+    /// key isn't claimed, so no stranger can fill the table: the handler refuses it whatever it
+    /// asks, except `connect`, whose token is used up by the first. An event is remembered once it
+    /// is admitted, so one that couldn't be decrypted or claimed is tried again when it comes back.
+    ///
+    /// `relay` is the relay it came from, when known: a delivery check counts only from the relay
+    /// it was sent to.
+    pub async fn handle_nip46_request(&self, event: Event, from_app_relay: bool, relay: Option<&RelayUrl>) -> anyhow::Result<()> {
         if event.kind != Kind::from(NIP46_KIND) || self.state.keyring.identity_of(&event.pubkey).await.is_some() {
+            return Ok(());
+        }
+        if delivery::is_delivery_check(&event) {
+            let counted = match relay {
+                Some(relay) if !from_app_relay => self.handle.check_echoed(event.id, relay),
+                _ => false,
+            };
+            if !counted {
+                debug!("Ignoring a relay delivery check {} that this run did not send to that relay", event.id);
+            }
+            return Ok(());
+        }
+        if let Some(why) = self.handle.outside_window(event.created_at) {
+            debug!("Ignoring NIP-46 event {} from {}: its created_at ({}) is {}", event.id, event.pubkey, event.created_at, why);
             return Ok(());
         }
         if from_app_relay && !self.handle.is_routed(&event.pubkey) {
@@ -416,6 +619,37 @@ impl RelayClient {
                 return Ok(());
             }
         };
+        // Handled once, before or after a restart (#157). A connected app's request is claimed
+        // before it is handled: one that can't be claimed isn't handled, and isn't remembered, so
+        // a later copy is tried again.
+        let sender = event.pubkey.to_hex();
+        let connected = match self.state.db.active_nip46_connection(&sender) {
+            Ok(connection) => connection.is_some(),
+            Err(e) => {
+                warn!("Failed to read the NIP-46 connection of {}, so its request {} is ignored: {}", event.pubkey, event.id, e);
+                return Ok(());
+            }
+        };
+        if connected {
+            let now = chrono::Utc::now();
+            match self.state.db.claim_nip46_event(&event.id.to_hex(), &sender, event.created_at.as_u64() as i64, oldest_claim_kept(now.timestamp()), now) {
+                Ok(Claim::New) => {}
+                Ok(Claim::Handled) => {
+                    self.handle.remember(event.id);
+                    debug!("Ignoring NIP-46 event {}: it was handled already", event.id);
+                    return Ok(());
+                }
+                Ok(Claim::Full) => {
+                    warn!("Ignoring NIP-46 event {} from {}: too many of its handled requests are kept to record another", event.id, event.pubkey);
+                    return Ok(());
+                }
+                Err(e) => {
+                    warn!("Failed to record NIP-46 event {} as handled, so it is ignored: {}", event.id, e);
+                    return Ok(());
+                }
+            }
+        }
+        self.handle.remember(event.id);
         info!("Received NIP-46 request event: {}", event.id.to_hex());
         let request: Nip46Request = match serde_json::from_str(&decrypted) {
             Ok(request) => request,
