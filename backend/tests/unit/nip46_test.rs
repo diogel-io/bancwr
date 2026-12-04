@@ -5,7 +5,7 @@
 use bunker::db::{Database, TokenOptions};
 use bunker::rate_limit::RateLimit;
 use bunker::approvals::Scheme;
-use bunker::nip46::{hash_secret, sign_permission, ApprovalError, Nip46Handler, Nip46Outcome, Nip46Request, Nip46Response, ENCRYPTION_METHODS, EXPIRED, NOT_CONNECTED, TOKEN_USED_UP, TOO_MANY_NEW_SENDERS};
+use bunker::nip46::{hash_secret, sign_permission, ApprovalError, ApprovalScope, Nip46Handler, Nip46Outcome, Nip46Request, Nip46Response, ENCRYPTION_METHODS, EXPIRED, NOT_CONNECTED, TOKEN_USED_UP, TOO_MANY_NEW_SENDERS};
 use bunker::registry::Role;
 use bunker::signer::Signer;
 use chrono::{Duration, SubsecRound, Utc};
@@ -854,9 +854,9 @@ async fn a_kind_that_needs_approval_is_held_and_not_signed() {
 
     let pending = s.handler.pending_approvals(None);
     assert_eq!(pending.len(), 1);
-    assert_eq!(pending[0].kind(), 1);
-    assert_eq!(pending[0].event.content, "hello");
-    assert_eq!(pending[0].event.pubkey, s.bunker.public_key(), "previewed as it will be signed");
+    assert_eq!(pending[0].kind(), Some(1));
+    assert_eq!(pending[0].event().unwrap().content, "hello");
+    assert_eq!(pending[0].event().unwrap().pubkey, s.bunker.public_key(), "previewed as it will be signed");
     assert_eq!(held.error, Some(format!("/approvals/{}", pending[0].id)));
     assert_eq!(s.handler.approvals_pending(), 1);
 
@@ -901,11 +901,11 @@ async fn approving_signs_exactly_the_event_previewed_and_records_who() {
     sign(&s, &client, Kind::TextNote).await;
     let pending = s.handler.pending_approvals(None).remove(0);
 
-    let reply = s.handler.approve(pending.id, &pending.event_id.to_hex(), Some(ADMIN), Some("Looks good")).await.unwrap();
+    let reply = s.handler.approve(pending.id, &pending.binding(), Some(ADMIN), Some("Looks good")).await.unwrap();
     assert_eq!(reply.client_pubkey, client.public_key());
     assert_eq!(reply.response.id, "sign_event-id");
     let event: Event = serde_json::from_str(reply.response.result.as_deref().expect("signed")).unwrap();
-    assert_eq!(event.id, pending.event_id);
+    assert_eq!(event.id.to_hex(), pending.binding());
     assert_eq!(event.pubkey, s.bunker.public_key());
     assert!(event.verify().is_ok());
     assert_eq!(s.db.signature_count().unwrap(), 1);
@@ -915,7 +915,7 @@ async fn approving_signs_exactly_the_event_previewed_and_records_who() {
     assert_eq!(approved.actor_pubkey.as_deref(), Some(ADMIN));
     assert_eq!(approved.detail, Some(format!("{};note=Looks good", pending.audit_detail())));
     // Decided once.
-    assert!(matches!(s.handler.approve(pending.id, &pending.event_id.to_hex(), Some(ADMIN), None).await, Err(ApprovalError::NotFound)));
+    assert!(matches!(s.handler.approve(pending.id, &pending.binding(), Some(ADMIN), None).await, Err(ApprovalError::NotFound)));
 }
 
 #[tokio::test]
@@ -977,7 +977,7 @@ async fn a_request_whose_connection_ends_is_cancelled_by_the_sweep_and_by_approv
     s.db.revoke_nip46_connection(&connection.id, "revoked", Utc::now()).unwrap();
 
     // Approving one finds the connection gone: cancelled, and the app told.
-    let Err(ApprovalError::ConnectionEnded(reply)) = s.handler.approve(first.id, &first.event_id.to_hex(), Some(ADMIN), None).await else {
+    let Err(ApprovalError::ConnectionEnded(reply)) = s.handler.approve(first.id, &first.binding(), Some(ADMIN), None).await else {
         panic!("cancelled")
     };
     assert_eq!(reply.response.error.as_deref(), Some("This connection ended: nothing was signed"));
@@ -1041,4 +1041,334 @@ async fn past_the_hourly_limit_of_new_senders_a_new_app_is_refused_and_a_known_o
     assert_eq!(s.db.list_nip46_tokens().unwrap().iter().filter(|t| t.used_at.is_none()).count(), 1);
     // An app already known is still answered.
     assert!(sign(&s, &known, Kind::TextNote).await.result.unwrap().contains("\"sig\""));
+}
+
+// Holding ungranted requests for approval (#163, amendment 2 to the signing approval ADR).
+
+/// A client connected through the handler with `ask_ungranted`, granted kind 1 and `perms`, with
+/// `approval` needing approval, and a rate limit well above the queue's bounds.
+async fn connected_asking(s: &Setup, perms: &[&str], approval: &[u16]) -> Keys {
+    let secret = format!("secret-{}", uuid::Uuid::new_v4());
+    let now = Utc::now();
+    let perms: Vec<String> = std::iter::once(sign_permission(1)).chain(perms.iter().map(|p| p.to_string())).collect();
+    let options = TokenOptions {
+        approval_perms: approval.iter().map(|k| sign_permission(*k)).collect(),
+        rate_limit: Some(RateLimit { per_minute: 600, burst: 100 }),
+        ask_ungranted: true,
+        ..TokenOptions::default()
+    };
+    s.db.create_nip46_token_with(&hash_secret(&secret), &s.member.public_key().to_hex(), "admin", "test", &perms, now, now + Duration::hours(1), options).unwrap();
+    let client = Keys::generate();
+    let connected = connect(s, &client, connect_params(s, &secret)).await;
+    assert_eq!(connected.result.as_deref(), Some("ack"), "{:?}", connected.error);
+    client
+}
+
+fn connection_of(s: &Setup, client: &Keys) -> bunker::db::Nip46Connection {
+    s.db.active_nip46_connection(&client.public_key().to_hex()).unwrap().unwrap()
+}
+
+async fn crypto(s: &Setup, client: &Keys, method: &str, peer: &PublicKey, payload: &str) -> Nip46Response {
+    s.handler.handle_request(request(method, vec![peer.to_hex(), payload.to_string()]), client.public_key()).await
+}
+
+async fn sign_login(s: &Setup, client: &Keys, u: Option<&str>) -> Nip46Response {
+    let mut builder = EventBuilder::new(Kind::from(27235), "");
+    if let Some(u) = u {
+        builder = builder.tag(Tag::parse(["u", u]).unwrap());
+    }
+    let unsigned = builder.build(client.public_key());
+    s.handler.handle_request(request("sign_event", vec![serde_json::to_string(&unsigned).unwrap()]), client.public_key()).await
+}
+
+#[tokio::test]
+async fn without_ask_ungranted_an_ungranted_kind_or_method_is_refused_as_before() {
+    let s = setup();
+    let client = connected_gated(&s, &[]).await;
+    assert!(!connection_of(&s, &client).ask_ungranted, "off by default");
+    assert_eq!(sign(&s, &client, Kind::Metadata).await.error.as_deref(), Some("Forbidden: this connection may not sign kind 0"));
+    // Refused for the permission before the peer is looked at, so nothing is learnt about it.
+    let app_key = Keys::generate();
+    s.db.record_nip46_sender(&app_key.public_key().to_hex(), Utc::now()).unwrap();
+    for peer in [Keys::generate().public_key(), app_key.public_key()] {
+        let refused = crypto(&s, &client, "nip44_encrypt", &peer, "hi").await;
+        assert_eq!(refused.error.as_deref(), Some("Forbidden: this connection may not call nip44_encrypt"));
+    }
+    assert!(s.handler.pending_approvals(None).is_empty());
+    assert!(approval_events(&s).is_empty());
+}
+
+#[tokio::test]
+async fn with_ask_ungranted_an_ungranted_kind_is_held_and_signs_nothing() {
+    let s = setup();
+    let client = connected_asking(&s, &[], &[]).await;
+    assert!(connection_of(&s, &client).ask_ungranted);
+    let held = sign(&s, &client, Kind::Metadata).await;
+    assert_eq!(held.result.as_deref(), Some("auth_url"));
+    assert_eq!(s.db.signature_count().unwrap(), 0);
+
+    let pending = s.handler.pending_approvals(None).remove(0);
+    assert!(pending.ungranted);
+    assert!(pending.grantable());
+    assert_eq!(pending.kind(), Some(0));
+    let requested = approval_events(&s).remove(0);
+    assert_eq!(requested.action, "approval_requested");
+    assert_eq!(requested.detail, Some(format!("request={};kind=0;event_id={};ungranted=true", pending.id, pending.binding())));
+    // A granted kind still signs at once.
+    assert!(sign(&s, &client, Kind::TextNote).await.result.unwrap().contains("\"sig\""));
+}
+
+#[tokio::test]
+async fn approve_once_signs_only_that_request_and_the_next_is_held_again() {
+    let s = setup();
+    let client = connected_asking(&s, &[], &[]).await;
+    sign(&s, &client, Kind::Metadata).await;
+    let pending = s.handler.pending_approvals(None).remove(0);
+
+    let reply = s.handler.approve(pending.id, &pending.binding(), Some(ADMIN), None).await.unwrap();
+    let event: Event = serde_json::from_str(reply.response.result.as_deref().expect("signed")).unwrap();
+    assert_eq!(event.kind, Kind::Metadata);
+    assert_eq!(s.db.signature_count().unwrap(), 1);
+    assert!(!connection_of(&s, &client).has_perm("sign_event:0"), "nothing granted");
+    let approved = approval_events(&s).into_iter().find(|e| e.action == "approval_approved").unwrap();
+    assert_eq!(approved.detail, Some(pending.audit_detail()));
+
+    assert_eq!(sign(&s, &client, Kind::Metadata).await.result.as_deref(), Some("auth_url"), "held again");
+    assert_eq!(s.handler.approvals_pending(), 1);
+}
+
+#[tokio::test]
+async fn approve_always_grants_the_connection_only_and_settles_its_other_requests_for_that_kind() {
+    let s = setup();
+    let client = connected_asking(&s, &[], &[]).await;
+    let other_app = connected_asking(&s, &[], &[]).await;
+    for _ in 0..3 {
+        sign(&s, &client, Kind::Metadata).await;
+    }
+    sign(&s, &client, Kind::ContactList).await;
+    sign(&s, &other_app, Kind::Metadata).await;
+    let connection = connection_of(&s, &client);
+    let first = s.handler.pending_approvals(None).into_iter().find(|p| p.connection.id == connection.id && p.kind() == Some(0)).unwrap();
+
+    let approved = s.handler.approve_with(first.id, &first.binding(), ApprovalScope::Always, Some(ADMIN), None).await.unwrap();
+    assert_eq!(approved.reply.response.id, "sign_event-id");
+    assert!(approved.reply.response.result.is_some());
+    assert_eq!(approved.settled.len(), 2, "the connection's other kind 0 requests");
+    assert!(approved.settled.iter().all(|r| r.response.result.as_deref().is_some_and(|e| e.contains("\"sig\""))));
+    assert_eq!(s.db.signature_count().unwrap(), 3);
+
+    // Only kind 0, only on this connection, and never on the token.
+    let now = connection_of(&s, &client);
+    assert!(now.has_perm("sign_event:0"));
+    assert!(!now.has_perm("sign_event:3"));
+    assert!(!connection_of(&s, &other_app).has_perm("sign_event:0"));
+    let token = s.db.list_nip46_tokens().unwrap().into_iter().find(|t| t.id == now.token_id).unwrap();
+    assert_eq!(token.perms, vec![sign_permission(1)]);
+    let left: Vec<_> = s.handler.pending_approvals(None).iter().map(|p| (p.connection.id.clone(), p.kind())).collect();
+    assert_eq!(left.len(), 2);
+    assert!(left.contains(&(now.id.clone(), Some(3))));
+    assert!(left.contains(&(connection_of(&s, &other_app).id, Some(0))));
+
+    // Recorded: the grant first, with who, then the approval, then each request it settled.
+    let events = s.db.audit_events().unwrap();
+    let added: Vec<_> = events.iter().filter(|e| e.action == "connection_permission_added").collect();
+    assert_eq!(added.len(), 1);
+    assert_eq!(added[0].actor_pubkey.as_deref(), Some(ADMIN));
+    assert_eq!(added[0].detail.as_deref(), Some("perm=sign_event:0"));
+    assert_eq!(added[0].connection_id.as_deref(), Some(now.id.as_str()));
+    let approvals: Vec<String> = events.iter().filter(|e| e.action == "approval_approved").filter_map(|e| e.detail.clone()).collect();
+    assert_eq!(approvals.len(), 3);
+    assert!(approvals.contains(&format!("{};scope=always", first.audit_detail())));
+    assert_eq!(approvals.iter().filter(|d| d.ends_with(";ungranted=true;via=grant")).count(), 2);
+
+    // Later requests for the kind sign at once.
+    assert!(sign(&s, &client, Kind::Metadata).await.result.unwrap().contains("\"sig\""));
+}
+
+#[tokio::test]
+async fn approve_always_is_refused_for_a_request_held_for_an_approval_kind() {
+    let s = setup();
+    let client = connected_asking(&s, &[], &[1]).await;
+    sign(&s, &client, Kind::TextNote).await;
+    let pending = s.handler.pending_approvals(None).remove(0);
+    assert!(!pending.ungranted);
+    assert!(!pending.grantable());
+    let refused = s.handler.approve_with(pending.id, &pending.binding(), ApprovalScope::Always, Some(ADMIN), None).await;
+    assert!(matches!(refused, Err(ApprovalError::NotGrantable)));
+    assert_eq!(s.handler.approvals_pending(), 1, "still waiting");
+}
+
+#[test]
+fn an_ungranted_login_may_be_held_only_for_another_site_while_the_console_is_known() {
+    use bunker::nip46::ungranted_login_may_be_held as may;
+    let console = Some("https://bancwr.example");
+    assert!(may(Some("https://shop.example/api/login"), console));
+    assert!(may(Some("https://bancwr.example:8443/x"), console), "another port");
+    assert!(may(Some("http://bancwr.example/x"), console), "another scheme");
+    assert!(may(Some("https://sub.bancwr.example/"), console), "another host");
+    assert!(!may(Some("https://bancwr.example/api/auth/login"), console), "the console");
+    assert!(!may(Some("https://BANCWR.example:443/"), console), "the console, written another way");
+    assert!(!may(Some("https://shop.example/"), None), "no console address");
+    assert!(!may(Some("https://shop.example/"), Some("not a url")), "no usable console address");
+    assert!(!may(None, console), "no u tag");
+    assert!(!may(Some("not a url"), console));
+    assert!(!may(Some("ftp://shop.example/"), console));
+    assert!(!may(Some(""), console));
+}
+
+#[tokio::test]
+async fn an_ungranted_login_for_the_console_or_for_no_site_is_refused_and_never_held() {
+    let s = setup();
+    let client = connected_asking(&s, &[], &[]).await;
+    // No console address: refused.
+    assert!(sign_login(&s, &client, Some("https://shop.example/")).await.error.unwrap().starts_with("Forbidden"));
+    s.handler.configure_approvals(Duration::minutes(30), Some("https://bancwr.example".to_string()));
+    for u in [Some("https://bancwr.example/api/auth/login"), None, Some("nonsense")] {
+        let refused = sign_login(&s, &client, u).await;
+        assert!(refused.error.as_deref().unwrap().starts_with("Forbidden: this connection may not sign kind 27235"), "{:?}", u);
+    }
+    // Two u tags, one of them the console's: the bunker can't tell whose login it is.
+    let unsigned = EventBuilder::new(Kind::from(27235), "")
+        .tags([Tag::parse(["u", "https://shop.example/"]).unwrap(), Tag::parse(["u", "https://bancwr.example/api/auth/login"]).unwrap()])
+        .build(client.public_key());
+    let refused = s.handler.handle_request(request("sign_event", vec![serde_json::to_string(&unsigned).unwrap()]), client.public_key()).await;
+    assert!(refused.error.unwrap().starts_with("Forbidden"));
+    assert!(s.handler.pending_approvals(None).is_empty());
+    assert!(approval_events(&s).is_empty());
+
+    // Another site's login may be held, approved once, but never always.
+    assert_eq!(sign_login(&s, &client, Some("https://shop.example/login")).await.result.as_deref(), Some("auth_url"));
+    let pending = s.handler.pending_approvals(None).remove(0);
+    assert!(!pending.grantable());
+    assert!(matches!(
+        s.handler.approve_with(pending.id, &pending.binding(), ApprovalScope::Always, Some(ADMIN), None).await,
+        Err(ApprovalError::NotGrantable)
+    ));
+    assert!(s.handler.approve(pending.id, &pending.binding(), Some(ADMIN), None).await.unwrap().response.result.is_some());
+    assert!(!connection_of(&s, &client).has_perm("sign_event:27235"));
+}
+
+#[tokio::test]
+async fn an_ungranted_encryption_call_is_held_bound_to_its_digest_and_runs_once_approved() {
+    let s = setup();
+    let client = connected_asking(&s, &[], &[]).await;
+    let friend = Keys::generate();
+    let held = crypto(&s, &client, "nip44_encrypt", &friend.public_key(), "a secret plan").await;
+    assert_eq!(held.result.as_deref(), Some("auth_url"));
+
+    let pending = s.handler.pending_approvals(None).remove(0);
+    assert_eq!((pending.method(), pending.kind()), ("nip44_encrypt", None));
+    assert_eq!(pending.binding(), bunker::approvals::crypto_digest("nip44_encrypt", &friend.public_key(), "a secret plan"));
+    // The audit log names the method and digest, never the payload.
+    let requested = approval_events(&s).remove(0);
+    assert_eq!(requested.detail, Some(format!("request={};method=nip44_encrypt;digest={};ungranted=true", pending.id, pending.binding())));
+    let everything = format!("{:?}", s.db.audit_events().unwrap());
+    assert!(!everything.contains("a secret plan"));
+
+    // Another digest is refused, and it still waits.
+    let wrong = bunker::approvals::crypto_digest("nip44_encrypt", &friend.public_key(), "something else");
+    assert!(matches!(s.handler.approve(pending.id, &wrong, Some(ADMIN), None).await, Err(ApprovalError::DigestMismatch)));
+    assert!(matches!(s.handler.approve(pending.id, &EventId::all_zeros().to_hex(), Some(ADMIN), None).await, Err(ApprovalError::DigestMismatch)));
+    assert_eq!(s.handler.approvals_pending(), 1);
+
+    let reply = s.handler.approve(pending.id, &pending.binding(), Some(ADMIN), None).await.unwrap();
+    let ciphertext = reply.response.result.expect("encrypted");
+    let plain = nip44::decrypt(friend.secret_key(), &s.bunker.public_key(), &ciphertext).unwrap();
+    assert_eq!(plain, "a secret plan");
+    assert!(!connection_of(&s, &client).has_perm("nip44_encrypt"));
+}
+
+#[tokio::test]
+async fn an_approved_decrypt_is_recorded_and_approve_always_grants_the_method() {
+    let s = setup();
+    let client = connected_asking(&s, &[], &[]).await;
+    let friend = Keys::generate();
+    let first = nip44::encrypt(friend.secret_key(), &s.bunker.public_key(), "one", nip44::Version::V2).unwrap();
+    let second = nip44::encrypt(friend.secret_key(), &s.bunker.public_key(), "two", nip44::Version::V2).unwrap();
+    crypto(&s, &client, "nip44_decrypt", &friend.public_key(), &first).await;
+    crypto(&s, &client, "nip44_decrypt", &friend.public_key(), &second).await;
+    let pending = s.handler.pending_approvals(None).remove(0);
+
+    let approved = s.handler.approve_with(pending.id, &pending.binding(), ApprovalScope::Always, Some(ADMIN), None).await.unwrap();
+    assert_eq!(approved.reply.response.result.as_deref(), Some("one"));
+    assert_eq!(approved.settled.len(), 1);
+    assert_eq!(approved.settled[0].response.result.as_deref(), Some("two"));
+    assert!(connection_of(&s, &client).has_perm("nip44_decrypt"));
+    let decrypts = s.db.audit_events().unwrap().into_iter().filter(|e| e.action == "nip44_decrypt").count();
+    assert_eq!(decrypts, 2, "each decrypt recorded");
+    // Granted now: runs at once.
+    let third = nip44::encrypt(friend.secret_key(), &s.bunker.public_key(), "three", nip44::Version::V2).unwrap();
+    assert_eq!(crypto(&s, &client, "nip44_decrypt", &friend.public_key(), &third).await.result.as_deref(), Some("three"));
+}
+
+#[tokio::test]
+async fn the_peer_check_refuses_before_holding_and_again_on_approval() {
+    let s = setup();
+    let client = connected_asking(&s, &[], &[]).await;
+    // An app's key is refused before anything is held.
+    let app_key = Keys::generate();
+    s.db.record_nip46_sender(&app_key.public_key().to_hex(), Utc::now()).unwrap();
+    let refused = crypto(&s, &client, "nip44_encrypt", &app_key.public_key(), "hi").await;
+    assert_eq!(refused.error.as_deref(), Some("Forbidden: nip44_encrypt is not allowed with a NIP-46 app key"));
+    assert!(s.handler.pending_approvals(None).is_empty());
+
+    // A key that becomes an app's key while the request waits is refused on approval.
+    let later = Keys::generate();
+    assert_eq!(crypto(&s, &client, "nip44_encrypt", &later.public_key(), "hi").await.result.as_deref(), Some("auth_url"));
+    let pending = s.handler.pending_approvals(None).remove(0);
+    s.db.record_nip46_sender(&later.public_key().to_hex(), Utc::now()).unwrap();
+    let Err(ApprovalError::PeerRefused(reply)) = s.handler.approve(pending.id, &pending.binding(), Some(ADMIN), None).await else {
+        panic!("refused for its peer")
+    };
+    assert_eq!(reply.response.error.as_deref(), Some("Forbidden: nip44_encrypt is not allowed with a NIP-46 app key"));
+    assert!(s.handler.pending_approvals(None).is_empty());
+    let cancelled = approval_events(&s).into_iter().find(|e| e.action == "approval_cancelled").unwrap();
+    assert!(cancelled.detail.unwrap().ends_with(";reason=peer_refused"));
+}
+
+#[tokio::test]
+async fn a_held_encryption_call_says_nothing_was_encrypted_when_it_times_out_or_its_connection_ends() {
+    let s = setup();
+    s.handler.configure_approvals(Duration::minutes(10), None);
+    let timed = connected_asking(&s, &[], &[]).await;
+    let ended = connected_asking(&s, &[], &[]).await;
+    crypto(&s, &timed, "nip04_encrypt", &Keys::generate().public_key(), "x").await;
+    let replies = s.handler.sweep_approvals(Utc::now() + Duration::minutes(11));
+    assert_eq!(replies.len(), 1);
+    assert_eq!(replies[0].response.error.as_deref(), Some("Approval timed out after 10 minutes: nothing was encrypted or decrypted"));
+
+    crypto(&s, &ended, "nip04_decrypt", &Keys::generate().public_key(), "x").await;
+    s.db.revoke_nip46_connection(&connection_of(&s, &ended).id, "revoked", Utc::now()).unwrap();
+    let replies = s.handler.sweep_approvals(Utc::now());
+    assert_eq!(replies.len(), 1);
+    assert_eq!(replies[0].response.error.as_deref(), Some("This connection ended: nothing was encrypted or decrypted"));
+}
+
+#[tokio::test]
+async fn ungranted_requests_share_the_queue_bounds_with_approval_kinds() {
+    let s = setup();
+    let client = connected_asking(&s, &[], &[1]).await;
+    let half = bunker::approvals::MAX_PENDING_PER_CONNECTION / 2;
+    for _ in 0..half {
+        assert_eq!(sign(&s, &client, Kind::TextNote).await.result.as_deref(), Some("auth_url"));
+        assert_eq!(sign(&s, &client, Kind::Metadata).await.result.as_deref(), Some("auth_url"));
+    }
+    assert_eq!(sign(&s, &client, Kind::TextNote).await.error.as_deref(), Some("Too many requests are waiting for approval"));
+    assert_eq!(crypto(&s, &client, "nip44_encrypt", &Keys::generate().public_key(), "x").await.error.as_deref(), Some("Too many requests are waiting for approval"));
+}
+
+#[tokio::test]
+async fn ask_ungranted_is_recorded_on_the_token_and_connection_and_copied_to_the_connection() {
+    let s = setup();
+    connected_asking(&s, &[], &[]).await;
+    let events = s.db.audit_events().unwrap();
+    for action in ["token_issued", "connection_created"] {
+        let detail = events.iter().find(|e| e.action == action).and_then(|e| e.detail.clone()).unwrap();
+        assert!(detail.contains(";ask_ungranted=true"), "{}: {}", action, detail);
+    }
+    assert!(s.db.list_nip46_tokens().unwrap()[0].ask_ungranted);
+    // A token without it records nothing about it.
+    connected_gated(&s, &[]).await;
+    let issued: Vec<String> = s.db.audit_events().unwrap().into_iter().filter(|e| e.action == "token_issued").filter_map(|e| e.detail).collect();
+    assert_eq!(issued.iter().filter(|d| d.contains("ask_ungranted")).count(), 1);
 }

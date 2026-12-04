@@ -2,7 +2,7 @@
 //!
 //! | Route | Who |
 //! |-------|-----|
-//! | `POST /api/bunker/connections/tokens` | administrator and signer: administrators for any member who can sign; a lead, as their department's identity, for any member of it and with approval kinds (#147); other signers only for themselves and without approval kinds (#142) |
+//! | `POST /api/bunker/connections/tokens` | administrator and signer: administrators for any member who can sign; a lead, as their department's identity, for any member of it and with approval kinds and `ask_ungranted` (#147, #163); other signers only for themselves and without either (#142) |
 //! | `GET /api/bunker/connections/tokens` | administrator and signer: administrators see all, signers their own and, for a lead, every one that signs as their department's identity (#142, #147) |
 //! | `DELETE /api/bunker/connections/tokens/:id` | administrator and signer: administrators any unused token, signers their own and a lead their department's (#142, #147) |
 //! | `GET /api/bunker/connections` | administrator and signer: administrators see all, signers their own and a lead their department's (#147) |
@@ -101,6 +101,10 @@ pub struct IssueTokenRequest {
     /// Kinds held for an administrator's approval before signing (#102): each one of `kinds`.
     #[serde(default)]
     pub approval_kinds: Vec<u32>,
+    /// Hold a request for a kind or encryption method the connection isn't granted, for approval,
+    /// rather than refusing it (#163). Off when omitted. A manager's control, as approval kinds are.
+    #[serde(default)]
+    pub ask_ungranted: bool,
     /// The identity the connection signs as (#103): npub or hex. The primary when omitted.
     #[serde(default)]
     pub identity: Option<String>,
@@ -123,6 +127,8 @@ pub struct IssueTokenResponse {
     pub rate_burst: u32,
     /// Kinds held for approval (#102).
     pub approval_kinds: Vec<u16>,
+    /// Whether ungranted requests are held for approval (#163).
+    pub ask_ungranted: bool,
     /// The identity the connection signs as (#103), hex.
     pub identity_pubkey: String,
 }
@@ -144,6 +150,9 @@ pub struct TokenResponse {
     pub rate_burst: u32,
     /// Kinds held for approval (#102).
     pub approval_kinds: Vec<u16>,
+    /// Whether ungranted requests are held for approval (#163).
+    #[serde(default)]
+    pub ask_ungranted: bool,
     /// The identity the connection signs as (#103), hex. Filled in by the route: None only before.
     pub identity_pubkey: Option<String>,
     pub used_at: Option<String>,
@@ -166,6 +175,7 @@ impl From<Nip46Token> for TokenResponse {
             rate_per_minute: limit.per_minute,
             rate_burst: limit.burst,
             approval_kinds: kinds(&t.approval_perms),
+            ask_ungranted: t.ask_ungranted,
             identity_pubkey: t.identity_pubkey,
             used_at: t.used_at.map(|v| v.to_rfc3339()),
             revoked_at: t.revoked_at.map(|v| v.to_rfc3339()),
@@ -198,6 +208,9 @@ pub struct ConnectionResponse {
     pub rate_burst: u32,
     /// Kinds held for approval (#102).
     pub approval_kinds: Vec<u16>,
+    /// Whether ungranted requests are held for approval (#163).
+    #[serde(default)]
+    pub ask_ungranted: bool,
     /// The identity it signs as (#103), hex. Filled in by the route: None only before.
     pub identity_pubkey: Option<String>,
     /// The relays the app chose, when it connected from its own `nostrconnect://` code (#148):
@@ -228,6 +241,7 @@ impl From<Nip46Connection> for ConnectionResponse {
             rate_per_minute: limit.per_minute,
             rate_burst: limit.burst,
             approval_kinds: kinds(&c.approval_perms),
+            ask_ungranted: c.ask_ungranted,
             identity_pubkey: c.identity_pubkey,
             app_relays: c.relays,
         }
@@ -275,7 +289,7 @@ pub async fn issue_token(
         return Err(api_error(StatusCode::BAD_REQUEST, "invalid_label", "Give the token a label of up to 100 characters."));
     }
     let hours = request.expires_in_hours.unwrap_or(DEFAULT_TOKEN_HOURS);
-    let Grant { for_pubkey, identity, kinds, methods, connection_lifetime_hours, rate_limit, approval_kinds } = check_grant(
+    let Grant { for_pubkey, identity, kinds, methods, connection_lifetime_hours, rate_limit, approval_kinds, ask_ungranted } = check_grant(
         &state,
         &caller_pubkey,
         administrator,
@@ -288,6 +302,7 @@ pub async fn issue_token(
             rate_per_minute: request.rate_per_minute,
             rate_burst: request.rate_burst,
             approval_kinds: &request.approval_kinds,
+            ask_ungranted: request.ask_ungranted,
             identity: request.identity.as_deref(),
         },
     )
@@ -311,6 +326,7 @@ pub async fn issue_token(
                 rate_limit,
                 approval_perms: approval_kinds.iter().map(|k| sign_permission(*k)).collect(),
                 identity_pubkey: identity.clone(),
+                ask_ungranted,
             },
         )
         .map_err(database_error)?;
@@ -333,6 +349,7 @@ pub async fn issue_token(
         rate_per_minute: RateLimit::effective(token.rate_limit).per_minute,
         rate_burst: RateLimit::effective(token.rate_limit).burst,
         approval_kinds,
+        ask_ungranted,
         identity_pubkey: bunker.clone(),
     }))
 }
@@ -440,6 +457,7 @@ struct GrantRequest<'a> {
     rate_per_minute: Option<u32>,
     rate_burst: Option<u32>,
     approval_kinds: &'a [u32],
+    ask_ungranted: bool,
     identity: Option<&'a str>,
 }
 
@@ -454,13 +472,14 @@ struct Grant {
     connection_lifetime_hours: Option<u32>,
     rate_limit: Option<RateLimit>,
     approval_kinds: Vec<u16>,
+    ask_ungranted: bool,
 }
 
 /// Checks what a connection may do, and for whom, as a token is checked (#53, #98, #101, #102,
 /// #103, #142, #147): an administrator for any member who can sign, as any identity that member may
 /// use; a lead, as an identity whose department they lead, for any member of it, with approval
-/// kinds; anyone else only for themselves, only as identities they may use, and without approval
-/// kinds.
+/// kinds and `ask_ungranted` (#163); anyone else only for themselves, only as identities they may
+/// use, and without either.
 async fn check_grant(state: &AppState, caller_pubkey: &str, administrator: bool, request: GrantRequest<'_>) -> Result<Grant, ApiError> {
     let mut kinds: Vec<u16> = Vec::new();
     for kind in request.kinds {
@@ -531,9 +550,14 @@ async fn check_grant(state: &AppState, caller_pubkey: &str, administrator: bool,
     // Who manages connections that sign as it (#147): administrators, and the leads of its
     // department, read from the database on every request.
     let manages = administrator || state.db.may_lead(caller_pubkey, identity.as_deref()).map_err(database_error)?;
-    // Approval (#102) is a manager's control: a signer connecting for themselves sets none (#142).
-    if !manages && !approval_kinds.is_empty() {
-        return Err(api_error(StatusCode::FORBIDDEN, "approval_admin_only", "Only an administrator or a lead of this department can require approval."));
+    // Approval (#102) is a manager's control: a signer connecting for themselves sets none (#142),
+    // and may not ask for ungranted requests to be held either (#163).
+    if !manages && (!approval_kinds.is_empty() || request.ask_ungranted) {
+        return Err(api_error(
+            StatusCode::FORBIDDEN,
+            "approval_admin_only",
+            "Only an administrator or a lead of this department can require approval, or hold requests the app isn't granted.",
+        ));
     }
 
     let for_pubkey = match request.for_pubkey.map(str::trim).filter(|v| !v.is_empty()) {
@@ -562,7 +586,16 @@ async fn check_grant(state: &AppState, caller_pubkey: &str, administrator: bool,
     if !state.db.may_use_identity(&for_pubkey, identity.as_deref()).map_err(database_error)? {
         return Err(api_error(StatusCode::BAD_REQUEST, "no_identity_access", "That member may not sign as this identity. Grant it on their team page first."));
     }
-    Ok(Grant { for_pubkey, identity, kinds, methods, connection_lifetime_hours: request.connection_lifetime_hours, rate_limit, approval_kinds })
+    Ok(Grant {
+        for_pubkey,
+        identity,
+        kinds,
+        methods,
+        connection_lifetime_hours: request.connection_lifetime_hours,
+        rate_limit,
+        approval_kinds,
+        ask_ungranted: request.ask_ungranted,
+    })
 }
 
 #[derive(Deserialize)]
@@ -657,6 +690,8 @@ pub struct NostrConnectRequest {
     #[serde(default)]
     pub approval_kinds: Vec<u32>,
     #[serde(default)]
+    pub ask_ungranted: bool,
+    #[serde(default)]
     pub identity: Option<String>,
 }
 
@@ -673,7 +708,7 @@ pub async fn connect_nostrconnect(
     let (caller_pubkey, administrator) = caller(who);
     let handle = nostrconnect_enabled(&state).await?;
     let code = read_code(&state, &request.uri).await?;
-    let Grant { for_pubkey, identity, kinds, methods, connection_lifetime_hours, rate_limit, approval_kinds } = check_grant(
+    let Grant { for_pubkey, identity, kinds, methods, connection_lifetime_hours, rate_limit, approval_kinds, ask_ungranted } = check_grant(
         &state,
         &caller_pubkey,
         administrator,
@@ -686,6 +721,7 @@ pub async fn connect_nostrconnect(
             rate_per_minute: request.rate_per_minute,
             rate_burst: request.rate_burst,
             approval_kinds: &request.approval_kinds,
+            ask_ungranted: request.ask_ungranted,
             identity: request.identity.as_deref(),
         },
     )
@@ -713,7 +749,7 @@ pub async fn connect_nostrconnect(
         made_by: &caller_pubkey,
         client_pubkey: &client,
         perms: &perms,
-        options: TokenOptions { connection_lifetime_hours, rate_limit, approval_perms, identity_pubkey: identity.clone() },
+        options: TokenOptions { connection_lifetime_hours, rate_limit, approval_perms, identity_pubkey: identity.clone(), ask_ungranted },
         metadata: ClientMetadata { name: code.name.clone(), url: code.url.clone(), image: None },
         relays: &code.relays,
         secret_hash: &secret_hash,

@@ -61,6 +61,9 @@ pub mod action {
     pub const APPROVAL_REJECTED: &str = "approval_rejected";
     pub const APPROVAL_EXPIRED: &str = "approval_expired";
     pub const APPROVAL_CANCELLED: &str = "approval_cancelled";
+    /// An approver chose approve always on a held ungranted request (#163): the kind or method was
+    /// added to that connection only, never its token.
+    pub const CONNECTION_PERMISSION_ADDED: &str = "connection_permission_added";
 }
 
 /// A timestamp as `signing_logs` and `audit_events` store it: UTC, always six fractional digits

@@ -9,13 +9,19 @@
 //! A request waiting for approval shows what will be signed: its kind, content, tags, `created_at`
 //! and event id. Approving names that event id, so an approver approves exactly what they saw.
 //!
+//! A connection with `ask_ungranted` (#163) also holds what it isn't granted: a `sign_event`, shown
+//! as above, or an encryption call, shown as its method, the other party and the payload, and
+//! approved by naming its digest. Such a request may be approved once, or always (`scope`), which
+//! adds its kind or method to the connection and settles the connection's other requests waiting
+//! for it. Never always for kind 27235. A decrypt's result is never returned here.
+//!
 //! Who decides is amendment 1 to the signing approval ADR (departments ADR, #147): administrators,
 //! and the leads of the department whose identity the connection signs as, their own requests
 //! included. On an administrator only identity, administrators alone decide. Signers list their own
 //! requests waiting, but don't decide them.
-use crate::approvals::Pending;
+use crate::approvals::{Held, Pending};
 use crate::connections_api::{api_error, caller, ApiError};
-use crate::nip46::ApprovalError;
+use crate::nip46::{ApprovalError, ApprovalScope};
 use crate::proxy_auth::Caller;
 use crate::state::AppState;
 use axum::{
@@ -44,19 +50,45 @@ pub struct ApprovalResponse {
     pub client_name: Option<String>,
     /// The identity it would be signed as (#103), hex. None: the primary.
     pub identity_pubkey: Option<String>,
-    /// The event that will be signed, as the app sent it, under the bunker's key.
-    pub kind: u16,
-    pub content: String,
-    pub tags: Vec<Vec<String>>,
+    /// `sign_event`, or the encryption method (#163).
+    pub method: String,
+    /// Held because the connection isn't granted it (#163), not for an approval kind.
+    pub ungranted: bool,
+    /// Whether approve always may be chosen (#163): an ungranted request, other than kind 27235.
+    pub can_approve_always: bool,
+    /// The event that will be signed, as the app sent it, under the bunker's key. None for an
+    /// encryption call.
+    pub kind: Option<u16>,
+    pub content: Option<String>,
+    pub tags: Option<Vec<Vec<String>>>,
     /// Unix seconds, as the app set it.
-    pub created_at: u64,
-    pub event_id: String,
+    pub created_at: Option<u64>,
+    pub event_id: Option<String>,
+    /// An encryption call (#163): the other party (hex), the payload as the app sent it (an
+    /// encrypt's plaintext, a decrypt's ciphertext) and the digest an approval names. None for a
+    /// `sign_event`.
+    pub peer_pubkey: Option<String>,
+    pub payload: Option<String>,
+    pub digest: Option<String>,
     pub requested_at: String,
     pub expires_at: String,
 }
 
 impl ApprovalResponse {
     fn of(pending: Pending, member_name: Option<String>) -> Self {
+        let (kind, content, tags, created_at, event_id, peer_pubkey, payload, digest) = match &pending.held {
+            Held::Sign { event, event_id } => (
+                Some(event.kind.as_u16()),
+                Some(event.content.clone()),
+                Some(event.tags.iter().map(|tag| tag.as_slice().to_vec()).collect()),
+                Some(event.created_at.as_u64()),
+                Some(event_id.to_hex()),
+                None,
+                None,
+                None,
+            ),
+            Held::Crypto { peer, payload, digest, .. } => (None, None, None, None, None, Some(peer.to_hex()), Some(payload.clone()), Some(digest.clone())),
+        };
         Self {
             id: pending.id.to_string(),
             member_pubkey: pending.connection.for_pubkey.clone(),
@@ -65,11 +97,17 @@ impl ApprovalResponse {
             client_pubkey: pending.connection.client_pubkey.clone(),
             client_name: pending.connection.client_name.clone(),
             identity_pubkey: pending.connection.identity_pubkey.clone(),
-            kind: pending.kind(),
-            content: pending.event.content.clone(),
-            tags: pending.event.tags.iter().map(|tag| tag.as_slice().to_vec()).collect(),
-            created_at: pending.event.created_at.as_u64(),
-            event_id: pending.event_id.to_hex(),
+            method: pending.method().to_string(),
+            ungranted: pending.ungranted,
+            can_approve_always: pending.grantable(),
+            kind,
+            content,
+            tags,
+            created_at,
+            event_id,
+            peer_pubkey,
+            payload,
+            digest,
             requested_at: pending.requested_at.to_rfc3339(),
             expires_at: pending.expires_at.to_rfc3339(),
         }
@@ -78,8 +116,15 @@ impl ApprovalResponse {
 
 #[derive(Deserialize)]
 pub struct ApproveRequest {
-    /// The id of the event the administrator was shown.
-    pub event_id: String,
+    /// The id of the event the approver was shown, for a `sign_event`.
+    #[serde(default)]
+    pub event_id: Option<String>,
+    /// The digest of the encryption call the approver was shown (#163).
+    #[serde(default)]
+    pub digest: Option<String>,
+    /// `once` (the default) or `always` (#163).
+    #[serde(default)]
+    pub scope: ApprovalScope,
     #[serde(default)]
     pub note: Option<String>,
 }
@@ -145,7 +190,9 @@ fn may_decide(state: &AppState, id: Uuid, pubkey: &str, administrator: bool) -> 
     Err(not_found())
 }
 
-/// Approve a waiting request: the bunker signs the event and sends it to the app.
+/// Approve a waiting request: the bunker signs the event, or runs the encryption call, and sends
+/// the answer to the app. With `scope` `always` (#163), it also adds the kind or method to the
+/// connection and answers the connection's other requests waiting for it.
 /// POST /api/bunker/approvals/:id/approve
 pub async fn approve(
     State(state): State<AppState>,
@@ -155,24 +202,40 @@ pub async fn approve(
 ) -> Result<Json<Value>, ApiError> {
     let id = pending_id(&id)?;
     let (actor, administrator) = caller(who);
+    let Some(binding) = request.event_id.as_deref().or(request.digest.as_deref()).map(str::trim).filter(|b| !b.is_empty()).map(str::to_string) else {
+        return Err(api_error(StatusCode::BAD_REQUEST, "invalid_request", "Name the event id, or the digest, of the request you were shown."));
+    };
     may_decide(&state, id, &actor, administrator)?;
-    match state.nip46_handler.approve(id, &request.event_id, crate::audit::actor(&actor), request.note.as_deref()).await {
-        Ok(reply) => {
-            let signed = reply.response.result.is_some();
-            crate::relay::deliver(&state, vec![reply]).await;
-            if signed {
-                Ok(Json(json!({ "success": true })))
+    match state.nip46_handler.approve_with(id, &binding, request.scope, crate::audit::actor(&actor), request.note.as_deref()).await {
+        Ok(approved) => {
+            let done = approved.reply.response.result.is_some();
+            let settled = approved.settled.len();
+            crate::relay::deliver(&state, approved.into_replies()).await;
+            if done {
+                Ok(Json(json!({ "success": true, "settled": settled })))
             } else {
-                Err(api_error(StatusCode::INTERNAL_SERVER_ERROR, "signing_error", "The event could not be signed; the app was told."))
+                Err(api_error(StatusCode::INTERNAL_SERVER_ERROR, "signing_error", "The request could not be signed or run; the app was told."))
             }
         }
         Err(ApprovalError::NotFound) => Err(not_found()),
         Err(ApprovalError::EventMismatch) => {
             Err(api_error(StatusCode::CONFLICT, "event_changed", "That is not the event waiting for approval. Reload and check it again."))
         }
+        Err(ApprovalError::DigestMismatch) => {
+            Err(api_error(StatusCode::CONFLICT, "request_changed", "That is not the request waiting for approval. Reload and check it again."))
+        }
+        Err(ApprovalError::NotGrantable) => Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "not_grantable",
+            "Approve always is only for a request the app isn't granted, and never for a login (kind 27235). Approve it once instead.",
+        )),
         Err(ApprovalError::ConnectionEnded(reply)) => {
             crate::relay::deliver(&state, vec![*reply]).await;
-            Err(api_error(StatusCode::CONFLICT, "connection_ended", "The app's connection has ended, so nothing was signed."))
+            Err(api_error(StatusCode::CONFLICT, "connection_ended", "The app's connection has ended, or may no longer ask for this, so nothing was run."))
+        }
+        Err(ApprovalError::PeerRefused(reply)) => {
+            crate::relay::deliver(&state, vec![*reply]).await;
+            Err(api_error(StatusCode::CONFLICT, "peer_refused", "The other party is now a NIP-46 app's key, so nothing was run; the app was told."))
         }
         Err(ApprovalError::Internal) => Err(api_error(StatusCode::INTERNAL_SERVER_ERROR, "database_error", "Database error")),
     }

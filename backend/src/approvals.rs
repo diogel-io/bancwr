@@ -1,16 +1,20 @@
 //! Requests held for an administrator's approval before signing (#102).
 //!
 //! A token may mark some of its kinds as needing approval. A `sign_event` for one of them is not
-//! signed: `Nip46Handler` parks it here and answers the app at once with a NIP-46 auth challenge
+//! signed. A token may also carry `ask_ungranted` (#163): then a `sign_event` for a kind its
+//! connection isn't granted, or a call to an encryption method it isn't granted, is held rather
+//! than refused. Either way the request is not run: `Nip46Handler` parks it here and answers the app at once with a NIP-46 auth challenge
 //! (`auth_url`) pointing at the console, when the console's address is known. The real answer is
 //! sent later, under the same request id, when an administrator approves or rejects it, when it
 //! times out, or when its connection ends.
 //!
-//! The queue is in memory only, so event content is never written to disk or into a backup. A
+//! The queue is in memory only, so event content and an encryption call's payload are never
+//! written to disk or into a backup. A
 //! restart drops every request still waiting: the app gets no answer, and the audit log keeps the
 //! `approval_requested` with no outcome. It is bounded, per connection and in total.
 use crate::db::Nip46Connection;
 use chrono::{DateTime, Duration, Utc};
+use nostr::hashes::{sha256, Hash};
 use nostr::prelude::*;
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -30,7 +34,25 @@ pub enum Scheme {
     Nip04,
 }
 
-/// A `sign_event` waiting for a decision.
+/// What a held request would do once approved.
+#[derive(Debug, Clone)]
+pub enum Held {
+    /// A `sign_event`: the event as it will be signed, under the identity's key, with the app's
+    /// `created_at`, kind, tags and content, and its id computed.
+    Sign { event: UnsignedEvent, event_id: EventId },
+    /// An encryption call (#163): one of `nip46::ENCRYPTION_METHODS`, the other party and the
+    /// payload, as the app sent them. `digest` binds an approval to them (`crypto_digest`).
+    Crypto { method: String, peer: PublicKey, payload: String, digest: String },
+}
+
+/// What an approval of an encryption call names (#163, amendment 2 to the signing approval ADR,
+/// change 4): the hex SHA-256 over the method, the other party's key (hex) and the payload, each on
+/// a line of its own. The payload is last, so nothing it contains can move the other two.
+pub fn crypto_digest(method: &str, peer: &PublicKey, payload: &str) -> String {
+    sha256::Hash::hash(format!("{}\n{}\n{}", method, peer.to_hex(), payload).as_bytes()).to_string()
+}
+
+/// A request waiting for a decision.
 #[derive(Debug, Clone)]
 pub struct Pending {
     pub id: Uuid,
@@ -40,22 +62,97 @@ pub struct Pending {
     pub scheme: Scheme,
     /// The connection as it was when the request arrived.
     pub connection: Nip46Connection,
-    /// The event as it will be signed: the bunker's key, the app's `created_at`, kind, tags and
-    /// content, and its id computed.
-    pub event: UnsignedEvent,
-    pub event_id: EventId,
+    pub held: Held,
+    /// Held because the connection isn't granted it and has `ask_ungranted` (#163), rather than
+    /// for an approval kind (#102).
+    pub ungranted: bool,
     pub requested_at: DateTime<Utc>,
     pub expires_at: DateTime<Utc>,
 }
 
 impl Pending {
-    pub fn kind(&self) -> u16 {
-        self.event.kind.as_u16()
+    /// The kind of a `sign_event`. None for an encryption call.
+    pub fn kind(&self) -> Option<u16> {
+        match &self.held {
+            Held::Sign { event, .. } => Some(event.kind.as_u16()),
+            Held::Crypto { .. } => None,
+        }
     }
 
-    /// The fixed part of every audit event about this request.
+    /// The event of a `sign_event`, as it will be signed. None for an encryption call.
+    pub fn event(&self) -> Option<&UnsignedEvent> {
+        match &self.held {
+            Held::Sign { event, .. } => Some(event),
+            Held::Crypto { .. } => None,
+        }
+    }
+
+    /// The NIP-46 method: `sign_event`, or the encryption method.
+    pub fn method(&self) -> &str {
+        match &self.held {
+            Held::Sign { .. } => "sign_event",
+            Held::Crypto { method, .. } => method,
+        }
+    }
+
+    /// The permission it needs, as a connection's `perms` names it: `sign_event:<kind>`, or the
+    /// encryption method.
+    pub fn permission(&self) -> String {
+        match &self.held {
+            Held::Sign { event, .. } => crate::nip46::sign_permission(event.kind.as_u16()),
+            Held::Crypto { method, .. } => method.clone(),
+        }
+    }
+
+    /// What an approval must name: the event id (hex) of a `sign_event`, or an encryption call's
+    /// digest.
+    pub fn binding(&self) -> String {
+        match &self.held {
+            Held::Sign { event_id, .. } => event_id.to_hex(),
+            Held::Crypto { digest, .. } => digest.clone(),
+        }
+    }
+
+    /// Whether approve always may be offered and accepted (#163): only for an ungranted request,
+    /// and never for kind 27235, a login (amendment 2, change 5).
+    pub fn grantable(&self) -> bool {
+        self.ungranted && self.kind() != Some(crate::nip46::LOGIN_KIND)
+    }
+
+    /// The fixed part of every audit event about this request: never the content or payload.
     pub fn audit_detail(&self) -> String {
-        format!("request={};kind={};event_id={}", self.id, self.kind(), self.event_id.to_hex())
+        let mut detail = match &self.held {
+            Held::Sign { event, event_id } => format!("request={};kind={};event_id={}", self.id, event.kind.as_u16(), event_id.to_hex()),
+            Held::Crypto { method, digest, .. } => format!("request={};method={};digest={}", self.id, method, digest),
+        };
+        if self.ungranted {
+            detail.push_str(";ungranted=true");
+        }
+        detail
+    }
+
+    /// What it would do, for a log line: `sign kind 1`, `call nip44_encrypt`.
+    pub fn describe(&self) -> String {
+        match self.kind() {
+            Some(kind) => format!("sign kind {}", kind),
+            None => format!("call {}", self.method()),
+        }
+    }
+
+    /// What the app is told when nobody decided in time.
+    pub fn timed_out_message(&self, timeout: Duration) -> String {
+        match self.held {
+            Held::Sign { .. } => timed_out_message(timeout),
+            Held::Crypto { .. } => format!("Approval timed out after {}: nothing was encrypted or decrypted", describe_timeout(timeout)),
+        }
+    }
+
+    /// What the app is told when its connection ended while the request waited.
+    pub fn connection_ended_message(&self) -> &'static str {
+        match self.held {
+            Held::Sign { .. } => CONNECTION_ENDED,
+            Held::Crypto { .. } => CRYPTO_CONNECTION_ENDED,
+        }
     }
 }
 
@@ -164,6 +261,9 @@ pub fn timed_out_message(timeout: Duration) -> String {
 
 /// What the app is told when its connection ended while the request waited.
 pub const CONNECTION_ENDED: &str = "This connection ended: nothing was signed";
+
+/// What the app is told when the connection of its held encryption call ended (#163).
+pub const CRYPTO_CONNECTION_ENDED: &str = "This connection ended: nothing was encrypted or decrypted";
 
 /// What the app is told when too many of its, or the bunker's, requests are already waiting.
 pub const QUEUE_FULL: &str = "Too many requests are waiting for approval";

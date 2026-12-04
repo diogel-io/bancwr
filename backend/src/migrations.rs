@@ -37,6 +37,7 @@ const MIGRATIONS: &[(&str, Migration)] = &[
     ("mark signatures made from the console", console_signatures),
     ("group identities into departments", departments),
     ("remember handled NIP-46 requests", nip46_handled_events),
+    ("ask before refusing ungranted requests", nip46_ask_ungranted),
 ];
 
 /// The version a fully migrated database is at.
@@ -654,4 +655,16 @@ fn nip46_handled_events(tx: &Transaction) -> anyhow::Result<()> {
         CREATE INDEX IF NOT EXISTS idx_nip46_handled_events_sender ON nip46_handled_events (sender);",
     )?;
     Ok(())
+}
+
+/// 21. Hold ungranted requests for a decision (#163, amendment 2 to the signing approval ADR). A
+///     token may carry `ask_ungranted`, copied to the connection it makes: a `sign_event` for a kind
+///     it isn't granted, or an encryption method it isn't granted, is held for approval rather than
+///     refused. 0, the default, keeps every existing token and connection refusing as before. Each
+///     column is added only when missing.
+fn nip46_ask_ungranted(tx: &Transaction) -> anyhow::Result<()> {
+    add_missing_columns(
+        tx,
+        &[("nip46_tokens", "ask_ungranted", "INTEGER NOT NULL DEFAULT 0"), ("nip46_connections", "ask_ungranted", "INTEGER NOT NULL DEFAULT 0")],
+    )
 }
