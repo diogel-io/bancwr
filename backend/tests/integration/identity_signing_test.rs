@@ -113,6 +113,10 @@ async fn anything_but_those_kinds_and_a_short_upload_authorisation_is_refused_an
         (json!({ "kind": 27235, "created_at": at, "tags": [], "content": "" }), "kind_not_allowed"),
         (json!({ "kind": 0, "created_at": at - 3600, "tags": [], "content": "{}" }), "bad_created_at"),
         (json!({ "kind": 0, "created_at": at + 3600, "tags": [], "content": "{}" }), "bad_created_at"),
+        // At the ends of the range, refused rather than overflowing the skew check (#161).
+        (json!({ "kind": 0, "created_at": i64::MIN, "tags": [], "content": "{}" }), "bad_created_at"),
+        (json!({ "kind": 0, "created_at": i64::MAX, "tags": [], "content": "{}" }), "bad_created_at"),
+        (json!({ "kind": 0, "created_at": i64::MAX - 1, "tags": [], "content": "{}" }), "bad_created_at"),
         (json!({ "kind": 0, "created_at": at, "tags": [], "content": "x".repeat(70 * 1024) }), "too_large"),
         (json!({ "kind": 0, "created_at": at, "tags": [], "content": "not json" }), "bad_content"),
         (json!({ "kind": 0, "created_at": at, "tags": [], "content": "[1]" }), "bad_content"),
