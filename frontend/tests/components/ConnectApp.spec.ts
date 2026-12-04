@@ -95,6 +95,7 @@ describe('Connect an app (#148)', () => {
     await read(component)
     expect(component.find('#connect-app-for').exists()).toBe(false)
     expect(component.find('[data-testid="connect-app-approval"]').exists()).toBe(false)
+    expect(component.find('[data-testid="connect-app-ask-ungranted"]').exists()).toBe(false)
     await component.find('#connect-app-kinds').setValue('1, 7')
     expect(component.find('[data-testid="connect-app-unasked"]').text()).toContain('did not ask for 7')
     await component.find('[data-testid="connect-app-confirm"]').trigger('submit')
@@ -103,6 +104,7 @@ describe('Connect an app (#148)', () => {
     const sent = connect.mock.calls[0]![0]
     expect(sent).toMatchObject({ uri: CODE, for_pubkey: bob, kinds: [1, 7], methods: ['nip44_encrypt'] })
     expect(sent.approval_kinds).toBeUndefined()
+    expect(sent.ask_ungranted).toBeUndefined()
     expect(component.find('[data-testid="connect-app-done"]').text()).toContain('Connected Coracle')
     expect(component.find('[data-testid="connect-app-confirm"]').exists()).toBe(false)
   })
@@ -116,6 +118,16 @@ describe('Connect an app (#148)', () => {
     await component.find('[data-testid="connect-app-confirm"]').trigger('submit')
     await flushPromises()
     expect(connect.mock.calls[0]![0]).toMatchObject({ for_pubkey: me, kinds: [1], approval_kinds: [1] })
+  })
+
+  it('lets an administrator ask before refusing what the app isn\'t granted (#163)', async () => {
+    const connect = vi.fn(async (_: NostrConnectRequest) => ({}) as Nip46Connection)
+    const component = await mount({ administrator: true, connect })
+    await read(component)
+    await component.find('#connect-app-ask-ungranted').trigger('click')
+    await component.find('[data-testid="connect-app-confirm"]').trigger('submit')
+    await flushPromises()
+    expect(connect.mock.calls[0]![0]).toMatchObject({ kinds: [1], ask_ungranted: true })
   })
 
   it('shows the bunker\'s reason for a code it refuses, and nothing to confirm', async () => {

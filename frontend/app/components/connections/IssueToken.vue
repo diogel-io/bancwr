@@ -84,6 +84,8 @@ const lifetime = ref(0)
 const rateLimit = ref(0)
 /** Kinds held for an administrator's approval before signing (#102): some of the chosen kinds. */
 const approvalKinds = ref<number[]>([])
+/** Hold what the app isn't granted for approval, rather than refusing it (#163). A manager's choice. */
+const askUngranted = ref(false)
 const issuing = ref(false)
 const error = ref<string>()
 const issued = ref<IssueTokenResponse>()
@@ -181,6 +183,7 @@ async function submit() {
       ...(lifetime.value ? { connection_lifetime_hours: lifetime.value } : {}),
       ...rateLimitRequest(),
       ...(manages.value && approvalKinds.value.length ? { approval_kinds: approvalKinds.value } : {}),
+      ...(manages.value && askUngranted.value ? { ask_ungranted: true } : {}),
       ...(identity.value !== PRIMARY ? { identity: identity.value } : {})
     })
     copied.value = false
@@ -206,6 +209,7 @@ function done() {
   lifetime.value = 0
   rateLimit.value = 0
   approvalKinds.value = []
+  askUngranted.value = false
 }
 </script>
 
@@ -394,6 +398,18 @@ function done() {
             @update:model-value="on => toggleMethod(method.value, on)"
           />
         </div>
+      </UFormField>
+      <UFormField
+        v-if="manages"
+        label="Not granted"
+        help="Instead of refusing a kind or method the app isn't given above, hold it on the Approvals page. An approver can allow it once, allow it for this app from then on, or reject it."
+        data-testid="issue-token-ask-ungranted"
+      >
+        <UCheckbox
+          id="issue-token-ask-ungranted"
+          v-model="askUngranted"
+          label="Ask before refusing other kinds and methods"
+        />
       </UFormField>
       <UFormField
         label="Valid for"

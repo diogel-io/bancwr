@@ -131,6 +131,10 @@ function revoke() {
             ·
             <span data-testid="connection-approval">needs approval: {{ connection.approval_kinds.map(kindLabel).join(', ') }}</span>
           </template>
+          <template v-if="connection.ask_ungranted">
+            ·
+            <span data-testid="connection-ask-ungranted">asks before refusing other kinds and methods</span>
+          </template>
           <template v-if="connection.rate_per_minute">
             ·
             <span data-testid="connection-rate-limit">limited to {{ rateLimitLabel(connection.rate_per_minute, connection.rate_burst) }}</span>

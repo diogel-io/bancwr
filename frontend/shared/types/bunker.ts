@@ -174,6 +174,8 @@ export interface Nip46Connection {
   rate_burst: number
   /** Kinds held for an administrator's approval before signing (#102). */
   approval_kinds: number[]
+  /** Whether a request it isn't granted is held for approval rather than refused (#163). */
+  ask_ungranted?: boolean
   /** The identity it signs as (#103), hex. */
   identity_pubkey?: string | null
   /** The relays the app chose, when it connected from its own nostrconnect:// code (#148). Empty for a token's connection. */
@@ -197,6 +199,8 @@ export interface Nip46Token {
   rate_burst: number
   /** Kinds its connection holds for approval (#102). */
   approval_kinds: number[]
+  /** Whether its connection holds requests it isn't granted for approval (#163). */
+  ask_ungranted?: boolean
   /** The identity its connection signs as (#103), hex. */
   identity_pubkey?: string | null
   used_at: string | null
@@ -217,6 +221,8 @@ export interface IssueTokenRequest {
   rate_burst?: number
   /** Kinds held for approval before signing (#102), each one of `kinds`; omitted: none. */
   approval_kinds?: number[]
+  /** Hold requests the connection isn't granted for approval (#163); omitted: refuse them. */
+  ask_ungranted?: boolean
   /** The identity the connection signs as (#103), hex; omitted: the primary. */
   identity?: string
 }
@@ -233,6 +239,7 @@ export interface IssueTokenResponse {
   rate_per_minute: number
   rate_burst: number
   approval_kinds: number[]
+  ask_ungranted?: boolean
   /** The identity it signs as (#103), hex. */
   identity_pubkey?: string
 }
@@ -290,19 +297,35 @@ export interface PendingApproval {
   client_name: string | null
   /** The identity it would be signed as (#103), hex. Null: the primary. */
   identity_pubkey?: string | null
-  kind: number
-  content: string
-  tags: string[][]
+  /** `sign_event`, or the encryption method (#163). */
+  method?: 'sign_event' | EncryptionMethod
+  /** Held because the connection isn't granted it (#163), rather than for an approval kind. */
+  ungranted?: boolean
+  /** Whether approve always may be chosen (#163): never for kind 27235. */
+  can_approve_always?: boolean
+  /** The event, for a `sign_event`; null for an encryption call. */
+  kind: number | null
+  content: string | null
+  tags: string[][] | null
   /** Unix seconds, as the app set it. */
-  created_at: number
-  event_id: string
+  created_at: number | null
+  event_id: string | null
+  /** An encryption call (#163): the other party (hex), the payload as sent and the digest an approval names. */
+  peer_pubkey?: string | null
+  payload?: string | null
+  digest?: string | null
   requested_at: string
   expires_at: string
 }
 
-/** POST /api/bunker/approvals/:id/approve */
+/** How far an approval reaches (#163): this request, or the kind or method for good on its connection. */
+export type ApprovalScope = 'once' | 'always'
+
+/** POST /api/bunker/approvals/:id/approve: the event id of a `sign_event`, or the digest of an encryption call. */
 export interface ApproveRequest {
-  event_id: string
+  event_id?: string
+  digest?: string
+  scope?: ApprovalScope
   note?: string
 }
 
@@ -377,5 +400,6 @@ export interface NostrConnectRequest {
   rate_per_minute?: number
   rate_burst?: number
   approval_kinds?: number[]
+  ask_ungranted?: boolean
   identity?: string
 }
