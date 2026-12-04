@@ -340,10 +340,11 @@ Audit actions, each recorded in the same transaction as the change:
 | `logs_exported` | An administrator exports | `format=…;from=…;to=…` |
 | `restored` | `bunker restore` revoked connections and tokens | `connections=…;tokens=…;backup_created_at=…`, when the restored backup was taken (RFC 3339, UTC) |
 | `nip44_decrypt`, `nip04_decrypt` | A NIP-46 app asks the bunker to decrypt (#97) | `peer=…`: the hex key of the other party |
-| `approval_requested` | A `sign_event` of a kind that needs approval is held (#102) | `request=…;kind=…;event_id=…` |
-| `approval_approved`, `approval_rejected` | An administrator or a lead of its department (#147) decides a held request (#102) | `request=…;kind=…;event_id=…`, then `;self=true` on an approval by the connection's own member, and `;note=…` when given |
-| `approval_expired` | Nobody decided in time (#102) | `request=…;kind=…;event_id=…;timeout_seconds=…` |
-| `approval_cancelled` | The request's connection ended while it waited (#102) | `request=…;kind=…;event_id=…;reason=connection_ended` |
+| `approval_requested` | A `sign_event` of a kind that needs approval is held (#102), or a request the connection isn't granted, on one with `ask_ungranted` (#163) | `request=…;kind=…;event_id=…`, or for an encryption call `request=…;method=…;digest=…`; then `;ungranted=true` for a request it isn't granted. Never the content or payload |
+| `approval_approved`, `approval_rejected` | An administrator or a lead of its department (#147) decides a held request (#102) | As `approval_requested`, then `;scope=always` on an approve always (#163), `;via=grant` on a request an approve always settled, `;self=true` on an approval by the connection's own member, and `;note=…` when given |
+| `approval_expired` | Nobody decided in time (#102) | As `approval_requested`, then `;timeout_seconds=…` |
+| `approval_cancelled` | The request's connection ended while it waited (#102), or an encryption call's other party became a NIP-46 app's key (#163) | As `approval_requested`, then `;reason=connection_ended` or `;reason=peer_refused` |
+| `connection_permission_added` | An approver chose approve always (#163): the kind or method was added to that connection, never its token | `perm=…`: `sign_event:<kind>` or the method |
 | `identity_added` | `bunker import-key --add` adds an identity (#103), with no actor, or an administrator creates one in the console (#146), as actor | `label=…` |
 | `identity_retired` | An administrator retires an identity (#146) | `label=… connections_revoked=… tokens_revoked=…` |
 | `identity_renamed` | An administrator renames one | `label=…` |
@@ -513,7 +514,7 @@ POST /api/bunker/connections/tokens
   role is not recognised gets `400 {"error":"member_cannot_sign"}` (#77, #143). Removing the member later ends their tokens and
   connections.
 - A signer issues only for themselves (#142): any other `for_pubkey` is
-  `403 {"error":"forbidden_member"}`, and any `approval_kinds` is
+  `403 {"error":"forbidden_member"}`, and any `approval_kinds` or `ask_ungranted` is
   `403 {"error":"approval_admin_only"}`, since approval is an administrator's control. Everything
   else below applies as it does to an administrator, identity grants included. A signer lists
   (`GET`) and revokes (`DELETE /api/bunker/connections/tokens/:id`) only tokens issued for them;
@@ -545,6 +546,8 @@ POST /api/bunker/connections/tokens
 - `approval_kinds` (#102) are the kinds held for an administrator's approval before signing. Each
   must be one of `kinds`, or it is `400 {"error":"invalid_approval_kinds"}`; none when omitted. See
   [Approval before signing](#approval-before-signing-102).
+- `ask_ungranted` (#163), `false` when omitted, holds a request the connection isn't granted for
+  approval rather than refusing it. See [Holding ungranted requests](#holding-ungranted-requests-163).
 - `identity` (#103), an npub or hex, is the identity the connection signs as: the primary when
   omitted. One the bunker does not hold is `400 {"error":"invalid_identity"}`, and one the member
   may not use is `400 {"error":"no_identity_access"}`. See
@@ -572,7 +575,8 @@ bunker also marks expired connections at start, every hour, before listing conne
 an app connects again, so one that is never used again is still shown as ended.
 Tokens and the token just issued return `connection_lifetime_hours`, `null` when there is none.
 Tokens, connections and the token just issued return `rate_per_minute` and `rate_burst`, the limit
-in force (#101), `approval_kinds` (#102), and `identity_pubkey`, the identity it signs as (#103).
+in force (#101), `approval_kinds` (#102), `ask_ungranted` (#163), and `identity_pubkey`, the
+identity it signs as (#103).
 
 Supported methods: `connect`, `get_public_key` (hex), `sign_event`, `ping`, `switch_relays` (no
 change), `logout`, and the encryption methods below. Tokens, connections and the token just issued
@@ -724,6 +728,41 @@ the connection signs as (#147), approves or rejects it in the console, under **A
   is `403`; a lead is refused another department's request with `404`, as if it did not exist, and
   their own outside their departments with `403`. Signers see their own requests waiting, without
   the buttons. `GET /api/bunker/metrics` returns `approvals_pending`.
+
+### Holding ungranted requests (#163)
+A token with `ask_ungranted` gives its connection, or a connection made from a `nostrconnect://`
+code with it, a way to ask for what it wasn't granted (amendment 2 to the signing approval ADR). A
+`sign_event` for a kind it isn't granted, or a call to an encryption method it isn't granted, is
+held as above instead of refused. Only administrators, and the leads of the identity's department,
+may set it. Without it nothing changes.
+
+- **Checks, in order:** the rate limit; the checks that refuse whatever is granted (the encryption
+  methods' check on the other party, and the kind 27235 rule below); then the permission. A granted
+  request goes on as before. An ungranted one is held, within the same bounds of 20 and 200 as
+  approval kinds. Any other method is answered as before.
+- **Kind 27235.** An ungranted login is refused, never held, when the origin (scheme, host and port)
+  of its `u` tag is `BANCWR_CONSOLE_URL`'s, when `BANCWR_CONSOLE_URL` isn't set, or when it has no
+  single `u` tag that is an http or https URL (several `u` tags count as none). Otherwise it may be held and approved once, never always.
+- **Listing.** Each request has `method`, `ungranted` and `can_approve_always`. A `sign_event` has
+  the event fields as above. An encryption call has instead `peer_pubkey`, `payload` (an encrypt's
+  plaintext, a decrypt's ciphertext) and `digest`, the hex SHA-256 over the method, the other
+  party's key and the payload, one per line. A decrypt's result is never returned here.
+- **Approving** takes `{"event_id":"…"}` for a `sign_event` or `{"digest":"…"}` for an encryption
+  call, and `"scope"`: `"once"`, the default, or `"always"`. Neither binding is
+  `400 {"error":"invalid_request"}`; another digest is `409 {"error":"request_changed"}`, and the
+  request still waits. `"always"` for kind 27235, or for a request held for an approval kind, is
+  `400 {"error":"not_grantable"}`. The connection is checked again: it must still have
+  `ask_ungranted`, or have been granted the kind or method since, and an encryption call's other
+  party must still not be a NIP-46 app's key, or the request is cancelled
+  (`409 {"error":"connection_ended"}` or `409 {"error":"peer_refused"}`).
+- **Approve always** adds the kind or method to that connection only, recorded as
+  `connection_permission_added`, then records `approval_approved` with `;scope=always` and signs or
+  runs the request. Every other request on that connection waiting for the same kind or method is
+  then recorded with `;via=grant` and signed or run. The response's `settled` counts them.
+- **Answers.** An encryption call that times out is told `Approval timed out after <n> minutes:
+  nothing was encrypted or decrypted`, and one whose connection ends `This connection ended:
+  nothing was encrypted or decrypted`. A decrypt is recorded as `nip44_decrypt` or `nip04_decrypt`
+  when it runs, as any decrypt is.
 
 ### More than one identity (#103)
 One bunker can sign as several Nostr keys, its **identities**, so an agency or a brand with several
