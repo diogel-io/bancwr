@@ -783,7 +783,7 @@ async fn a_standard_nip46_client_waits_for_approval_and_gets_the_event_once_appr
 
     let signing = tokio::spawn(async move { client.sign_event(EventBuilder::text_note("launch day").build(bunker)).await });
     let request = waiting(&app).await;
-    assert_eq!((request.kind, request.content.as_str(), request.member_name.as_deref()), (1, "launch day", Some("Admin")));
+    assert_eq!((request.kind, request.content.as_deref(), request.member_name.as_deref()), (Some(1), Some("launch day"), Some("Admin")));
     assert_eq!(app.db.signature_count().unwrap(), 1, "only the reaction so far");
     // The client was told where the request waits.
     for _ in 0..20 {
@@ -802,7 +802,7 @@ async fn a_standard_nip46_client_waits_for_approval_and_gets_the_event_once_appr
         .unwrap();
     assert_eq!(res.status(), StatusCode::OK);
     let event = signing.await.unwrap().expect("signed once approved");
-    assert_eq!(event.id.to_hex(), request.event_id);
+    assert_eq!(Some(event.id.to_hex()), request.event_id);
     assert_eq!(event.pubkey, app.bunker.public_key());
     assert!(event.verify().is_ok());
     assert_eq!(app.db.signature_count().unwrap(), 2);
@@ -892,4 +892,163 @@ async fn a_signer_sees_only_their_own_requests_waiting_and_cannot_decide_them() 
 
     let listed = connections(&app, &admin).await;
     assert_eq!(listed[0].approval_kinds, vec![1]);
+}
+
+// Holding ungranted requests for approval (#163), over the relay with a standard client.
+
+/// A standard client connected with a token allowing kind 1 only, that holds what it isn't granted.
+async fn asking_client(app: &common::TestApp) -> (NostrConnect, PublicKey) {
+    let admin = app.admin.public_key().to_hex();
+    let res = issue(app, &admin, json!({ "label": "Curious bot", "kinds": [1], "ask_ungranted": true })).await;
+    assert_eq!(res.status(), StatusCode::OK);
+    let token: IssueTokenResponse = res.json().await.unwrap();
+    assert!(token.ask_ungranted);
+    let mut client = NostrConnect::new(NostrConnectURI::parse(&token.uri).unwrap(), Keys::generate(), Duration::from_secs(20), None).unwrap();
+    client.auth_url_handler(SeenAuthUrls::default());
+    let bunker = client.get_public_key().await.unwrap();
+    (client, bunker)
+}
+
+async fn decide(app: &common::TestApp, id: &str, decision: &str, body: Value) -> reqwest::Response {
+    let admin = app.admin.public_key().to_hex();
+    app.signed(Method::POST, &format!("/api/bunker/approvals/{}/{}", id, decision), &admin).json(&body).send().await.unwrap()
+}
+
+#[tokio::test]
+async fn a_signer_cannot_ask_for_ungranted_requests_to_be_held() {
+    let (_relay, app) = spawn_relay_app().await;
+    let signer = app.register(Role::Signer);
+    let res = issue(&app, &signer.public_key().to_hex(), json!({ "label": "Mine", "kinds": [1], "ask_ungranted": true })).await;
+    assert_eq!(res.status(), StatusCode::FORBIDDEN);
+    assert_eq!(res.json::<Value>().await.unwrap()["error"], "approval_admin_only");
+    // Without it, as before.
+    assert_eq!(issue(&app, &signer.public_key().to_hex(), json!({ "label": "Mine", "kinds": [1] })).await.status(), StatusCode::OK);
+}
+
+#[tokio::test]
+async fn a_standard_nip46_client_gets_an_ungranted_kind_approved_once_and_is_held_again() {
+    let (_relay, app) = spawn_relay_app().await;
+    let (client, bunker) = asking_client(&app).await;
+    let client = std::sync::Arc::new(client);
+
+    let profile = EventBuilder::metadata(&Metadata::new().name("Bot")).build(bunker);
+    let signing = tokio::spawn({
+        let (client, profile) = (client.clone(), profile.clone());
+        async move { client.sign_event(profile).await }
+    });
+    let request = waiting(&app).await;
+    assert_eq!((request.kind, request.ungranted, request.can_approve_always), (Some(0), true, true));
+    assert_eq!(decide(&app, &request.id, "approve", json!({ "event_id": request.event_id })).await.status(), StatusCode::OK);
+    let event = signing.await.unwrap().expect("signed once approved");
+    assert_eq!(event.kind, Kind::Metadata);
+    assert!(event.verify().is_ok());
+
+    // Not granted: the next one waits again.
+    let again = tokio::spawn({
+        let client = client.clone();
+        async move { client.sign_event(profile).await }
+    });
+    let next = waiting(&app).await;
+    assert_ne!(next.id, request.id);
+    assert_eq!(decide(&app, &next.id, "reject", json!({})).await.status(), StatusCode::OK);
+    assert!(again.await.unwrap().is_err());
+    assert_eq!(connections(&app, &app.admin.public_key().to_hex()).await[0].kinds, vec![1]);
+}
+
+#[tokio::test]
+async fn a_standard_nip46_client_approved_always_signs_the_next_request_at_once() {
+    let (_relay, app) = spawn_relay_app().await;
+    let (client, bunker) = asking_client(&app).await;
+    let client = std::sync::Arc::new(client);
+
+    let signing = tokio::spawn({
+        let client = client.clone();
+        async move { client.sign_event(EventBuilder::metadata(&Metadata::new().name("Bot")).build(bunker)).await }
+    });
+    let request = waiting(&app).await;
+    let res = decide(&app, &request.id, "approve", json!({ "event_id": request.event_id, "scope": "always" })).await;
+    assert_eq!(res.status(), StatusCode::OK);
+    assert!(signing.await.unwrap().is_ok());
+
+    // Granted to this connection now, and signed straight away.
+    let listed = connections(&app, &app.admin.public_key().to_hex()).await;
+    assert_eq!(listed[0].kinds, vec![0, 1]);
+    assert!(listed[0].ask_ungranted);
+    let second = client.sign_event(EventBuilder::metadata(&Metadata::new().name("Bot 2")).build(bunker)).await.expect("signed at once");
+    assert!(second.verify().is_ok());
+    let tokens: Vec<TokenResponse> = app.signed(Method::GET, "/api/bunker/connections/tokens", &app.admin.public_key().to_hex()).send().await.unwrap().json().await.unwrap();
+    assert_eq!(tokens[0].kinds, vec![1], "the token is unchanged");
+
+    let added = app.db.audit_events().unwrap().into_iter().filter(|e| e.action == "connection_permission_added").count();
+    assert_eq!(added, 1);
+}
+
+#[tokio::test]
+async fn a_standard_nip46_client_is_told_when_its_ungranted_request_is_rejected_or_times_out() {
+    let (_relay, app) = spawn_relay_app().await;
+    let (client, bunker) = asking_client(&app).await;
+    let client = std::sync::Arc::new(client);
+
+    let rejected = tokio::spawn({
+        let client = client.clone();
+        async move { client.sign_event(EventBuilder::metadata(&Metadata::new().name("No")).build(bunker)).await }
+    });
+    let request = waiting(&app).await;
+    // Another event than the one shown is refused, approve always included, and it still waits.
+    let stale = decide(&app, &request.id, "approve", json!({ "event_id": EventId::all_zeros().to_hex(), "scope": "always" })).await;
+    assert_eq!(stale.status(), StatusCode::CONFLICT);
+    assert_eq!(decide(&app, &request.id, "reject", json!({ "note": "Not that" })).await.status(), StatusCode::OK);
+    let error = rejected.await.unwrap().expect_err("rejected").to_string();
+    assert!(error.contains("Rejected by an approver: Not that"), "{}", error);
+
+    app.state.nip46_handler.configure_approvals(chrono::Duration::seconds(1), None);
+    let timing_out = tokio::spawn({
+        let client = client.clone();
+        async move { client.sign_event(EventBuilder::metadata(&Metadata::new().name("Later")).build(bunker)).await }
+    });
+    waiting(&app).await;
+    tokio::time::sleep(Duration::from_millis(1200)).await;
+    bunker::approvals_api::sweep(&app.state).await;
+    let error = timing_out.await.unwrap().expect_err("timed out").to_string();
+    assert!(error.contains("Approval timed out after 1 second: nothing was signed"), "{}", error);
+    assert_eq!(app.db.signature_count().unwrap(), 0);
+}
+
+#[tokio::test]
+async fn an_ungranted_encryption_call_over_the_relay_is_approved_by_its_digest() {
+    let (_relay, app) = spawn_relay_app().await;
+    let (client, _) = asking_client(&app).await;
+    let friend = Keys::generate();
+    let peer = friend.public_key();
+    let encrypting = tokio::spawn(async move { client.nip44_encrypt(&peer, "meet at noon").await });
+    let request = waiting(&app).await;
+    assert_eq!(request.method, "nip44_encrypt");
+    assert_eq!((request.kind, request.event_id.as_deref()), (None, None));
+    assert_eq!(request.peer_pubkey, Some(peer.to_hex()));
+    assert_eq!(request.payload.as_deref(), Some("meet at noon"));
+
+    // Naming no binding, or the wrong one, is refused; it still waits.
+    assert_eq!(decide(&app, &request.id, "approve", json!({})).await.status(), StatusCode::BAD_REQUEST);
+    let wrong = decide(&app, &request.id, "approve", json!({ "digest": "00".repeat(32) })).await;
+    assert_eq!(wrong.status(), StatusCode::CONFLICT);
+    assert_eq!(wrong.json::<Value>().await.unwrap()["error"], "request_changed");
+
+    assert_eq!(decide(&app, &request.id, "approve", json!({ "digest": request.digest })).await.status(), StatusCode::OK);
+    let ciphertext = encrypting.await.unwrap().expect("encrypted once approved");
+    assert_eq!(nip44::decrypt(friend.secret_key(), &app.bunker.public_key(), &ciphertext).unwrap(), "meet at noon");
+}
+
+#[tokio::test]
+async fn approve_always_is_refused_over_the_api_for_a_login() {
+    let (_relay, app) = spawn_relay_app().await;
+    app.state.nip46_handler.configure_approvals(chrono::Duration::minutes(30), Some("https://console.example".to_string()));
+    let (client, bunker) = asking_client(&app).await;
+    let login = EventBuilder::new(Kind::from(27235), "").tag(Tag::parse(["u", "https://shop.example/login"]).unwrap()).build(bunker);
+    let _signing = tokio::spawn(async move { client.sign_event(login).await });
+    let request = waiting(&app).await;
+    assert_eq!((request.kind, request.can_approve_always), (Some(27235), false));
+    let refused = decide(&app, &request.id, "approve", json!({ "event_id": request.event_id, "scope": "always" })).await;
+    assert_eq!(refused.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(refused.json::<Value>().await.unwrap()["error"], "not_grantable");
+    assert_eq!(decide(&app, &request.id, "approve", json!({ "event_id": request.event_id })).await.status(), StatusCode::OK);
 }

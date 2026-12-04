@@ -533,6 +533,29 @@ whose identity the app signs as (#147), decides.
 - Only an administrator, or a lead for their department, can require approval. Other signers' own
   tokens never need it (#142).
 
+### Asking before refusing what an app isn't granted
+
+When you issue a token, you often can't know every kind an app will ask for (#163). Tick **Ask
+before refusing other kinds and methods** under **Needs approval**, or on a `nostrconnect://`
+code, and a request the app isn't granted waits under **Approvals** instead of being refused. That
+covers signing a kind outside the token's kinds, and the encryption methods it wasn't given.
+
+- Such a request is marked **Not granted**, with its kind or method. For an encryption call you see
+  the method, the other party and the text: what the app wants to encrypt, or the encrypted text it
+  wants decrypted. You never see what a decrypt returns.
+- **Approve once** signs or runs that request only. The next request for the same kind waits again.
+- **Approve always** adds the kind or method to that app's connection, then signs or runs the
+  request, and any others from the same app waiting for the same kind or method. The token itself
+  doesn't change. Approve always on a decrypt method lets the app decrypt anything sent to this
+  identity, not only the message you saw.
+- **Reject** works as for any request.
+- A login request (kind 27235) for this console, or one that doesn't name a site, is always
+  refused, and approve always is never offered for a login.
+- These requests share the limit of 20 waiting per app with kinds that need approval, so an app
+  asking for many kinds it isn't granted can fill its share.
+- Only an administrator, or a lead for their department, can turn this on. Without it, a request
+  the app isn't granted is refused as before.
+
 ## More than one identity
 
 One bunker can sign as several Nostr keys (#103), such as a company account and one for each

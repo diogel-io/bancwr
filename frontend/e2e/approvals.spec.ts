@@ -2,7 +2,9 @@
 // notes need approval, a real NIP-46 client (nostr-tools' BunkerSigner) asks to sign one and is
 // pointed at the console, the request waits on the Approvals page, and approving it hands the client
 // the signed note. Another is rejected with a note, which the client is given. The bunker's relay is
-// the in-process one; from this process it is 127.0.0.1, from the container e2e-host.
+// the in-process one; from this process it is 127.0.0.1, from the container e2e-host. A token that
+// asks before refusing (#163) has a kind it isn't granted approved once, then always, then signed at
+// once, and another rejected.
 import type { Page } from '@playwright/test'
 import { BunkerSigner } from 'nostr-tools/nip46'
 import { generateSecretKey } from 'nostr-tools/pure'
@@ -91,6 +93,61 @@ test('a rejected note is not signed, and the app is given the note (#102)', asyn
   expect(await within(outcome)).toBe('Rejected by an approver: Not on brand')
   await expect(card).toHaveCount(0)
   // Ended, so later specs that count connected apps see only their own.
+  await within(app.logout())
+  await app.close()
+})
+
+/** Issues a token for yourself allowing notes only, that asks before refusing anything else (#163). */
+async function issueAsking(page: Page, label: string): Promise<string> {
+  await page.goto('/connections')
+  const form = page.getByTestId('issue-token')
+  await form.getByRole('combobox').first().click()
+  await page.getByRole('option', { name: /\(you\)/ }).click()
+  await form.getByLabel('Label').fill(label)
+  await form.locator('#issue-token-kinds').click()
+  await page.getByRole('option', { name: 'Choose kinds…' }).click()
+  await form.getByLabel('Kinds').fill('1')
+  await form.locator('#issue-token-ask-ungranted').click()
+  await form.getByRole('button', { name: 'Issue token' }).click()
+  const uri = (await page.getByTestId('issued-uri').textContent())!.trim()
+  await page.getByRole('button', { name: 'Done' }).click()
+  await expect(page.locator('[data-token]').filter({ hasText: label }).getByTestId('token-ask-ungranted')).toBeVisible()
+  return uri
+}
+
+const reaction = (content: string) => ({ kind: 7, created_at: Math.floor(Date.now() / 1000), tags: [['t', 'e2e']], content })
+
+test('a kind the app isn\'t granted waits, is approved once, then always, and is then signed at once (#163)', async ({ page }) => {
+  const uri = await issueAsking(page, 'e2e ask ungranted')
+  const url = new URL(uri)
+  const app = BunkerSigner.fromBunker(generateSecretKey(), { pubkey: url.hostname, relays: [relay], secret: url.searchParams.get('secret') }, { onauth: () => {} })
+  await within(app.connect())
+
+  // Approve once: signed, and the next reaction waits again.
+  const first = app.signEvent(reaction('e2e-once'))
+  await page.goto('/approvals')
+  let card = page.locator('[data-approval]').filter({ hasText: 'e2e-once' })
+  await expect(card).toBeVisible({ timeout: 15_000 })
+  await expect(card.getByTestId('approval-ungranted')).toHaveText('Not granted')
+  await card.getByTestId('approval-approve').click()
+  expect((await within(first)).content).toBe('e2e-once')
+
+  // Approve always: signed, and the kind is the connection's from then on.
+  const second = app.signEvent(reaction('e2e-always'))
+  card = page.locator('[data-approval]').filter({ hasText: 'e2e-always' })
+  await expect(card).toBeVisible({ timeout: 15_000 })
+  await card.getByTestId('approval-approve-always').click()
+  expect((await within(second)).content).toBe('e2e-always')
+  await expect(page.getByTestId('approval-decided')).toContainText('Approved always')
+  await expect(within(app.signEvent(reaction('e2e-at-once')))).resolves.toHaveProperty('sig')
+
+  // Another kind it isn't granted still waits, and is rejected.
+  const repost = refusal(app.signEvent({ kind: 6, created_at: Math.floor(Date.now() / 1000), tags: [], content: 'e2e-repost' }))
+  card = page.locator('[data-approval]').filter({ hasText: 'e2e-repost' })
+  await expect(card).toBeVisible({ timeout: 15_000 })
+  await card.getByTestId('approval-reject').click()
+  expect(await within(repost)).toBe('Rejected by an approver')
+
   await within(app.logout())
   await app.close()
 })

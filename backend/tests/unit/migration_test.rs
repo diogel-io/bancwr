@@ -856,3 +856,34 @@ fn migrating_to_20_adds_the_table_of_handled_nip46_requests() {
     assert_eq!(user_version(&file), LATEST_VERSION as i64);
     assert_eq!(db.nip46_handled_event_count().unwrap(), 1);
 }
+
+#[test]
+fn migrating_to_21_adds_ask_ungranted_and_existing_tokens_and_connections_read_as_off() {
+    // As #157 left it: version 20, one token and its connection, and no ask_ungranted columns.
+    let file = database_before_101();
+    drop(Database::new(file.path().to_str().unwrap()).unwrap());
+    Connection::open(file.path())
+        .unwrap()
+        .execute_batch(
+            "ALTER TABLE nip46_tokens DROP COLUMN ask_ungranted;
+             ALTER TABLE nip46_connections DROP COLUMN ask_ungranted;
+             PRAGMA user_version = 20;",
+        )
+        .unwrap();
+
+    let db = Database::new(file.path().to_str().unwrap()).unwrap();
+    assert_eq!(user_version(&file), LATEST_VERSION as i64);
+    for table in ["nip46_tokens", "nip46_connections"] {
+        assert!(columns(&file, table).iter().any(|c| c == "ask_ungranted"), "{}", table);
+    }
+    assert!(!db.list_nip46_tokens().unwrap()[0].ask_ungranted);
+    let connection = db.active_nip46_connection("cc00000000000000000000000000000000000000000000000000000000000003").unwrap().expect("still active");
+    assert!(!connection.ask_ungranted);
+
+    // Re-running it changes nothing.
+    drop(db);
+    Connection::open(file.path()).unwrap().execute_batch("PRAGMA user_version = 20;").unwrap();
+    let db = Database::new(file.path().to_str().unwrap()).unwrap();
+    assert_eq!(user_version(&file), LATEST_VERSION as i64);
+    assert_eq!(db.list_nip46_connections(None).unwrap().len(), 1);
+}

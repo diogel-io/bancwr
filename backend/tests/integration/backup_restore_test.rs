@@ -254,6 +254,13 @@ async fn a_backup_of_a_running_bunker_restores_to_a_working_bunker_on_a_clean_ho
     let app = connect(&running.issue_token().await, Duration::from_secs(5));
     assert_eq!(app.get_public_key().await.unwrap(), bunker.public_key());
     running.issue_token().await;
+    // An unused token that holds ungranted requests (#163): the flag is restored with it.
+    let res = running
+        .signed_json(reqwest::Method::POST, "/api/bunker/connections/tokens", &json!({ "label": "Asks", "kinds": [1], "ask_ungranted": true }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), 200);
     let team_before = running.team().await;
     assert_eq!(team_before.len(), 3);
 
@@ -287,7 +294,7 @@ async fn a_backup_of_a_running_bunker_restores_to_a_working_bunker_on_a_clean_ho
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(stdout.contains(&npub), "{}", stdout);
-    assert!(stdout.contains("Revoked 1 connected apps and 1 unused connection tokens"), "{}", stdout);
+    assert!(stdout.contains("Revoked 1 connected apps and 2 unused connection tokens"), "{}", stdout);
     assert_eq!(restored.data_files(), vec!["bancwr.db", "bunker-key.enc"]);
 
     // A second restore over it is refused, and changes nothing.
@@ -317,6 +324,9 @@ async fn a_backup_of_a_running_bunker_restores_to_a_working_bunker_on_a_clean_ho
     assert!(connections[0]["revoked_at"].is_string());
     let tokens = running.get("/api/bunker/connections/tokens").await;
     assert!(tokens.as_array().unwrap().iter().all(|t| t["used_at"].is_string() || t["revoked_at"].is_string()));
+    let asking: Vec<&Value> = tokens.as_array().unwrap().iter().filter(|t| t["ask_ungranted"] == json!(true)).collect();
+    assert_eq!(asking.len(), 1);
+    assert_eq!(asking[0]["label"], "Asks");
 
     // The old app cannot sign; a new token connects and signs.
     let refused = app.sign_event(EventBuilder::text_note("after the restore").build(bunker.public_key())).await;

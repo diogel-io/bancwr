@@ -249,6 +249,16 @@ async fn a_lead_issues_lists_and_revokes_their_departments_connections_only() {
     let peters: Vec<TokenResponse> = send(&c.app, Method::GET, "/api/bunker/connections/tokens", &c.peter, None).await.json().await.unwrap();
     assert_eq!(peters.len(), 1);
     assert_eq!(send(&c.app, Method::DELETE, &format!("/api/bunker/connections/tokens/{}", sales_token.id), &c.pam, None).await.status(), StatusCode::OK);
+    // Holding ungranted requests (#163) is the same: a lead may ask for it, a member may not.
+    let asking = json!({ "label": "Bot", "kinds": [1], "ask_ungranted": true, "identity": c.sales, "for_pubkey": c.peter });
+    let member_asking = send(&c.app, Method::POST, "/api/bunker/connections/tokens", &c.peter, Some(asking.clone())).await;
+    assert_eq!(error(member_asking).await, (StatusCode::FORBIDDEN, json!("approval_admin_only")));
+    let lead_asking = send(&c.app, Method::POST, "/api/bunker/connections/tokens", &c.pam, Some(asking)).await;
+    assert_eq!(lead_asking.status(), StatusCode::OK);
+    assert!(lead_asking.json::<IssueTokenResponse>().await.unwrap().ask_ungranted);
+    let support_asking = json!({ "label": "Bot", "kinds": [1], "ask_ungranted": true, "identity": c.support, "for_pubkey": c.james });
+    let support_asking = send(&c.app, Method::POST, "/api/bunker/connections/tokens", &c.pam, Some(support_asking)).await;
+    assert_eq!(error(support_asking).await, (StatusCode::FORBIDDEN, json!("approval_admin_only")));
 }
 
 /// Connects an app with `token`'s secret, addressed to `identity`, through the handler.

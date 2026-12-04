@@ -680,6 +680,9 @@ pub struct Nip46Token {
     pub approval_perms: Vec<String>,
     /// The identity a connection made with it signs as (#103), hex. None: the primary.
     pub identity_pubkey: Option<String>,
+    /// Whether a connection made with it holds ungranted requests for approval rather than refusing
+    /// them (#163).
+    pub ask_ungranted: bool,
     pub used_at: Option<DateTime<Utc>>,
     pub revoked_at: Option<DateTime<Utc>>,
 }
@@ -716,6 +719,9 @@ pub struct Nip46Connection {
     /// listens and answers on while the connection lasts. Empty for a connection made with a
     /// token: it uses the bunker's relays.
     pub relays: Vec<String>,
+    /// Whether a `sign_event` for a kind it isn't granted, or an encryption method it isn't
+    /// granted, is held for approval rather than refused (#163), copied from its token.
+    pub ask_ungranted: bool,
 }
 
 impl Nip46Connection {
@@ -727,6 +733,11 @@ impl Nip46Connection {
     /// Whether signing `kind` waits for an administrator's approval (#102).
     pub fn needs_approval(&self, kind: u16) -> bool {
         self.approval_perms.contains(&crate::nip46::sign_permission(kind))
+    }
+
+    /// Whether it was granted `perm`: `sign_event:<kind>`, or an encryption method.
+    pub fn has_perm(&self, perm: &str) -> bool {
+        self.perms.iter().any(|p| p == perm)
     }
 }
 
@@ -743,6 +754,9 @@ pub struct TokenOptions {
     /// The identity the connection signs as (#103), hex. None: the primary. The caller checks the
     /// member may use it.
     pub identity_pubkey: Option<String>,
+    /// Hold ungranted requests for approval rather than refusing them (#163). Only a manager sets
+    /// it; the caller checks.
+    pub ask_ungranted: bool,
 }
 
 /// Unverified client metadata from `connect` (NIP-46 "Client metadata").
@@ -1044,8 +1058,8 @@ fn grant_primary_before_grants_matter(conn: &Connection, now: DateTime<Utc>) -> 
 const MEMBER_CAN_SIGN: &str = "AND m.role IN ('administrator', 'signer')";
 
 const TOKEN_COLUMNS: &str =
-    "id, for_pubkey, issued_by, label, perms, created_at, expires_at, used_at, revoked_at, connection_lifetime_hours, rate_per_minute, rate_burst, approval_perms, identity_pubkey";
-const CONNECTION_COLUMNS: &str = "id, client_pubkey, token_id, for_pubkey, perms, client_name, client_url, client_image, connected_at, last_used_at, revoked_at, revoked_reason, revoked_by, expires_at, rate_per_minute, rate_burst, approval_perms, identity_pubkey, relays";
+    "id, for_pubkey, issued_by, label, perms, created_at, expires_at, used_at, revoked_at, connection_lifetime_hours, rate_per_minute, rate_burst, approval_perms, identity_pubkey, ask_ungranted";
+const CONNECTION_COLUMNS: &str = "id, client_pubkey, token_id, for_pubkey, perms, client_name, client_url, client_image, connected_at, last_used_at, revoked_at, revoked_reason, revoked_by, expires_at, rate_per_minute, rate_burst, approval_perms, identity_pubkey, relays, ask_ungranted";
 
 /// A stored rate limit (#101): both columns NULL is none, so the default; one NULL takes the
 /// default's part, as issuing does. Values were checked when the token was issued.
@@ -1078,6 +1092,7 @@ fn token_from_row(row: &rusqlite::Row) -> rusqlite::Result<Nip46Token> {
         rate_limit: stored_rate_limit(row.get(10)?, row.get(11)?),
         approval_perms: split_perms(&row.get::<_, Option<String>>(12)?.unwrap_or_default()),
         identity_pubkey: row.get(13)?,
+        ask_ungranted: row.get(14)?,
     })
 }
 
@@ -1101,6 +1116,7 @@ fn connection_from_row(row: &rusqlite::Row) -> rusqlite::Result<Nip46Connection>
         approval_perms: split_perms(&row.get::<_, Option<String>>(16)?.unwrap_or_default()),
         identity_pubkey: row.get(17)?,
         relays: split_relays(row.get::<_, Option<String>>(18)?.as_deref()),
+        ask_ungranted: row.get(19)?,
     })
 }
 
@@ -1153,7 +1169,7 @@ impl Database {
         expires_at: DateTime<Utc>,
         options: TokenOptions,
     ) -> anyhow::Result<Nip46Token> {
-        let TokenOptions { connection_lifetime_hours, rate_limit, approval_perms, identity_pubkey } = options;
+        let TokenOptions { connection_lifetime_hours, rate_limit, approval_perms, identity_pubkey, ask_ungranted } = options;
         let token = Nip46Token {
             id: Uuid::new_v4().to_string(),
             for_pubkey: for_pubkey.to_string(),
@@ -1166,6 +1182,7 @@ impl Database {
             rate_limit,
             approval_perms: approval_perms.clone(),
             identity_pubkey: identity_pubkey.clone(),
+            ask_ungranted,
             used_at: None,
             revoked_at: None,
         };
@@ -1174,12 +1191,12 @@ impl Database {
         tx.execute(
             "INSERT INTO nip46_tokens
                 (id, secret_hash, for_pubkey, issued_by, label, perms, created_at, expires_at, connection_lifetime_hours, rate_per_minute, rate_burst,
-                 approval_perms, identity_pubkey)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+                 approval_perms, identity_pubkey, ask_ungranted)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
             params![
                 token.id, secret_hash, token.for_pubkey, token.issued_by, token.label, join_perms(perms), now.to_rfc3339(), expires_at.to_rfc3339(),
                 connection_lifetime_hours, rate_limit.map(|l| l.per_minute), rate_limit.map(|l| l.burst), optional_perms(&approval_perms),
-                identity_pubkey
+                identity_pubkey, ask_ungranted
             ],
         )?;
         audit::record(
@@ -1199,6 +1216,9 @@ impl Database {
                     }
                     if !approval_perms.is_empty() {
                         detail.push_str(&format!(";approval={}", join_perms(&approval_perms)));
+                    }
+                    if ask_ungranted {
+                        detail.push_str(";ask_ungranted=true");
                     }
                     detail
                 }),
@@ -1369,17 +1389,18 @@ impl Database {
             approval_perms: token.approval_perms.iter().filter(|p| perms_granted.contains(p)).cloned().collect(),
             identity_pubkey: token.identity_pubkey.clone(),
             relays: Vec::new(),
+            ask_ungranted: token.ask_ungranted,
         };
         tx.execute(
             &format!(
-                "INSERT INTO nip46_connections ({}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, NULL, NULL, NULL, NULL, ?10, ?11, ?12, ?13, ?14, NULL)",
+                "INSERT INTO nip46_connections ({}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, NULL, NULL, NULL, NULL, ?10, ?11, ?12, ?13, ?14, NULL, ?15)",
                 CONNECTION_COLUMNS
             ),
             params![
                 connection.id, connection.client_pubkey, connection.token_id, connection.for_pubkey, join_perms(&connection.perms),
                 connection.client_name, connection.client_url, connection.client_image, now.to_rfc3339(), connection.expires_at.map(db_time),
                 connection.rate_limit.map(|l| l.per_minute), connection.rate_limit.map(|l| l.burst), optional_perms(&connection.approval_perms),
-                connection.identity_pubkey
+                connection.identity_pubkey, connection.ask_ungranted
             ],
         )?;
         audit::record(
@@ -1397,6 +1418,9 @@ impl Database {
                     };
                     if !connection.approval_perms.is_empty() {
                         detail.push_str(&format!(";approval={}", join_perms(&connection.approval_perms)));
+                    }
+                    if connection.ask_ungranted {
+                        detail.push_str(";ask_ungranted=true");
                     }
                     detail
                 }),
@@ -1693,6 +1717,52 @@ impl Database {
     }
 }
 
+impl Database {
+    /// Adds `perm` (`sign_event:<kind>` or an encryption method) to the connection `connection_id`
+    /// only, for an approve always (#163), and records `connection_permission_added` with `actor`,
+    /// in one transaction. The connection's token is never touched. Returns the connection as it
+    /// now is, or None when it is no longer active (revoked, or expired at `now`). A permission it
+    /// already has is not added twice, and nothing is recorded for it.
+    pub fn add_nip46_connection_permission(&self, connection_id: &str, perm: &str, actor: Option<&str>, now: DateTime<Utc>) -> anyhow::Result<Option<Nip46Connection>> {
+        let mut conn = self.conn.lock().map_err(|e| anyhow::anyhow!("Lock error: {}", e))?;
+        let tx = conn.transaction()?;
+        let connection = tx
+            .query_row(
+                &format!("SELECT {} FROM nip46_connections c WHERE c.id = ?1 AND c.revoked_at IS NULL {}", CONNECTION_COLUMNS, not_expired(2)),
+                params![connection_id, db_time(now)],
+                connection_from_row,
+            )
+            .optional()?;
+        let Some(mut connection) = connection else { return Ok(None) };
+        if connection.has_perm(perm) {
+            return Ok(Some(connection));
+        }
+        connection.perms.push(perm.to_string());
+        // Kinds in order, then methods, as a token lists them.
+        connection.perms.sort_by_key(|p| match p.strip_prefix("sign_event:").and_then(|k| k.parse::<u32>().ok()) {
+            Some(kind) => (0, kind, String::new()),
+            None => (1, 0, p.clone()),
+        });
+        tx.execute("UPDATE nip46_connections SET perms = ?2 WHERE id = ?1", params![connection.id, join_perms(&connection.perms)])?;
+        audit::record(
+            &tx,
+            &Audit {
+                actor: actor.filter(|a| !a.is_empty()),
+                member: Some(&connection.for_pubkey),
+                connection_id: Some(&connection.id),
+                token_id: Some(&connection.token_id),
+                client_pubkey: Some(&connection.client_pubkey),
+                identity: connection.identity_pubkey.as_deref(),
+                detail: Some(format!("perm={}", perm)),
+                ..Audit::new(action::CONNECTION_PERMISSION_ADDED)
+            },
+            now,
+        )?;
+        tx.commit()?;
+        Ok(Some(connection))
+    }
+}
+
 /// The `origin` of a token row created for a connection made from a `nostrconnect://` code (#148).
 pub const NOSTRCONNECT_ORIGIN: &str = "nostrconnect";
 /// The `revoked_reason` of a connection whose `connect` response reached none of the app's relays.
@@ -1741,7 +1811,7 @@ impl Database {
     pub fn create_nostrconnect_connection(&self, grant: &NostrConnectGrant, now: DateTime<Utc>) -> anyhow::Result<Result<Nip46Connection, NostrConnectRefusal>> {
         let mut conn = self.conn.lock().map_err(|e| anyhow::anyhow!("Lock error: {}", e))?;
         let tx = conn.transaction()?;
-        let TokenOptions { connection_lifetime_hours, rate_limit, approval_perms, identity_pubkey } = grant.options.clone();
+        let TokenOptions { connection_lifetime_hours, rate_limit, approval_perms, identity_pubkey, ask_ungranted } = grant.options.clone();
 
         let role: Option<String> =
             tx.query_row("SELECT role FROM team_members WHERE pubkey = ?1", params![grant.for_pubkey], |row| row.get(0)).optional()?;
@@ -1766,12 +1836,12 @@ impl Database {
         tx.execute(
             "INSERT INTO nip46_tokens
                 (id, secret_hash, for_pubkey, issued_by, label, perms, created_at, expires_at, used_at, connection_lifetime_hours, rate_per_minute,
-                 rate_burst, approval_perms, identity_pubkey, origin)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+                 rate_burst, approval_perms, identity_pubkey, origin, ask_ungranted)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
             params![
                 token_id, grant.secret_hash, grant.for_pubkey, grant.made_by, label, join_perms(grant.perms), now.to_rfc3339(),
                 connection_lifetime_hours, rate_limit.map(|l| l.per_minute), rate_limit.map(|l| l.burst), optional_perms(&approval_perms),
-                identity_pubkey, NOSTRCONNECT_ORIGIN
+                identity_pubkey, NOSTRCONNECT_ORIGIN, ask_ungranted
             ],
         )?;
         let connection = Nip46Connection {
@@ -1794,17 +1864,18 @@ impl Database {
             approval_perms: approval_perms.iter().filter(|p| grant.perms.contains(p)).cloned().collect(),
             identity_pubkey,
             relays: grant.relays.to_vec(),
+            ask_ungranted,
         };
         tx.execute(
             &format!(
-                "INSERT INTO nip46_connections ({}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, NULL, ?8, NULL, NULL, NULL, NULL, ?9, ?10, ?11, ?12, ?13, ?14)",
+                "INSERT INTO nip46_connections ({}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, NULL, ?8, NULL, NULL, NULL, NULL, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
                 CONNECTION_COLUMNS
             ),
             params![
                 connection.id, connection.client_pubkey, connection.token_id, connection.for_pubkey, join_perms(&connection.perms),
                 connection.client_name, connection.client_url, now.to_rfc3339(), connection.expires_at.map(db_time),
                 connection.rate_limit.map(|l| l.per_minute), connection.rate_limit.map(|l| l.burst), optional_perms(&connection.approval_perms),
-                connection.identity_pubkey, optional_relays(&connection.relays)
+                connection.identity_pubkey, optional_relays(&connection.relays), connection.ask_ungranted
             ],
         )?;
         audit::record(
@@ -1826,6 +1897,9 @@ impl Database {
                     }
                     if !connection.approval_perms.is_empty() {
                         detail.push_str(&format!(";approval={}", join_perms(&connection.approval_perms)));
+                    }
+                    if connection.ask_ungranted {
+                        detail.push_str(";ask_ungranted=true");
                     }
                     detail.push_str(&format!(";via={};relays={}", NOSTRCONNECT_ORIGIN, connection.relays.len()));
                     detail

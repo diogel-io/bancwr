@@ -115,7 +115,77 @@ describe('Approvals page', () => {
     state.refuse = 'connection_ended'
     const component = await mount('administrator')
     await component.find('[data-testid="approval-approve"]').trigger('click')
-    await vi.waitFor(() => expect(component.find('[data-testid="approval-error"]').text()).toBe('The app\'s connection has ended, so nothing was signed.'))
+    await vi.waitFor(() => expect(component.find('[data-testid="approval-error"]').text()).toBe('The app\'s connection has ended, or may no longer ask for this, so nothing was done.'))
+  })
+
+  // Requests the app isn't granted (#163).
+
+  it('marks a request the app isn\'t granted, and approves it once with the event id', async () => {
+    state.pending = [waiting({ kind: 0, ungranted: true, can_approve_always: true, method: 'sign_event' })]
+    const component = await mount('administrator')
+    const card = component.find('[data-approval="p1"]')
+    expect(card.find('[data-testid="approval-ungranted"]').text()).toBe('Not granted')
+    expect(card.find('[data-testid="approval-ungranted-note"]').text()).toContain('isn\'t allowed to sign 0 Profile')
+    expect(card.find('[data-testid="approval-approve"]').text()).toBe('Approve once')
+    await card.find('[data-testid="approval-approve"]').trigger('click')
+    await vi.waitFor(() => expect(state.decisions).toHaveLength(1))
+    expect(state.decisions[0]).toEqual({ path: 'approve', body: { event_id: 'e'.repeat(64) } })
+    await vi.waitFor(() => expect(component.find('[data-testid="approval-decided"]').text()).toContain('Approved once'))
+  })
+
+  it('approves always with the scope, and says the app may now do it without asking', async () => {
+    state.pending = [waiting({ kind: 0, ungranted: true, can_approve_always: true, method: 'sign_event' })]
+    const component = await mount('administrator')
+    await component.find('[data-testid="approval-approve-always"]').trigger('click')
+    await vi.waitFor(() => expect(state.decisions).toHaveLength(1))
+    expect(state.decisions[0]).toEqual({ path: 'approve', body: { event_id: 'e'.repeat(64), scope: 'always' } })
+    await vi.waitFor(() => expect(component.find('[data-testid="approval-decided"]').text()).toContain('The app may now do this without asking'))
+  })
+
+  it('never offers approve always for a login, or for a request held for an approval kind', async () => {
+    state.pending = [waiting({ kind: 27235, ungranted: true, can_approve_always: false, method: 'sign_event' })]
+    let component = await mount('administrator')
+    expect(component.find('[data-testid="approval-approve-always"]').exists()).toBe(false)
+    expect(component.find('[data-testid="approval-approve"]').text()).toBe('Approve once')
+    component.unmount()
+    mounted = []
+    await clearNuxtData()
+    state.pending = [waiting()]
+    component = await mount('administrator')
+    expect(component.find('[data-testid="approval-approve-always"]').exists()).toBe(false)
+    expect(component.find('[data-testid="approval-ungranted"]').exists()).toBe(false)
+    expect(component.find('[data-testid="approval-approve"]').text()).toBe('Approve and sign')
+  })
+
+  it('shows an encryption call\'s method, other party and text, warns about decrypting always, and approves with its digest', async () => {
+    const peer = '1'.repeat(64)
+    state.pending = [waiting({
+      method: 'nip44_decrypt', ungranted: true, can_approve_always: true, kind: null, content: null, tags: null, created_at: null, event_id: null,
+      peer_pubkey: peer, payload: 'AgCipher<b>text</b>', digest: 'd'.repeat(64)
+    })]
+    const component = await mount('administrator')
+    const card = component.find('[data-approval="p1"]')
+    expect(card.text()).toContain('Read encrypted messages (NIP-44)')
+    expect(card.find('[data-testid="approval-peer"]').text()).toMatch(/^With npub1/)
+    const payload = card.find('[data-testid="approval-payload"]')
+    expect(payload.text()).toBe('AgCipher<b>text</b>')
+    expect(payload.find('b').exists()).toBe(false)
+    expect(card.text()).toContain('You won\'t see what it decrypts to')
+    expect(card.find('[data-testid="approval-event-id"]').exists()).toBe(false)
+    expect(card.find('[data-testid="approval-decrypt-warning"]').text()).toContain('decrypt anything sent to this identity')
+    await card.find('[data-testid="approval-approve"]').trigger('click')
+    await vi.waitFor(() => expect(state.decisions).toHaveLength(1))
+    expect(state.decisions[0]).toEqual({ path: 'approve', body: { digest: 'd'.repeat(64) } })
+  })
+
+  it('does not warn about decrypting when the call encrypts', async () => {
+    state.pending = [waiting({
+      method: 'nip44_encrypt', ungranted: true, can_approve_always: true, kind: null, content: null, tags: null, created_at: null, event_id: null,
+      peer_pubkey: '1'.repeat(64), payload: 'hello', digest: 'd'.repeat(64)
+    })]
+    const component = await mount('administrator')
+    expect(component.find('[data-testid="approval-decrypt-warning"]').exists()).toBe(false)
+    expect(component.text()).toContain('The text to encrypt.')
   })
 
   it('shows a signer their own requests waiting, without the buttons', async () => {

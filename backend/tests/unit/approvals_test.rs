@@ -1,7 +1,7 @@
 // The approval queue (#102): its bounds, ordering, expiry, taking a request once, and the wording
 // an app is given. The handler's use of it is in nip46_test.rs.
 use bunker::approvals::{
-    clean_note, describe_timeout, rejected_message, timed_out_message, ApprovalQueue, Pending, QueueFull, Scheme, MAX_NOTE_CHARS,
+    clean_note, describe_timeout, rejected_message, timed_out_message, ApprovalQueue, Held, Pending, QueueFull, Scheme, MAX_NOTE_CHARS,
     MAX_PENDING_PER_CONNECTION,
 };
 use bunker::db::Nip46Connection;
@@ -29,6 +29,7 @@ fn connection(id: &str, member: &str) -> Nip46Connection {
         approval_perms: vec!["sign_event:1".to_string()],
         identity_pubkey: None,
         relays: Vec::new(),
+        ask_ungranted: false,
     }
 }
 
@@ -43,8 +44,8 @@ fn pending(connection: &Nip46Connection, requested_ago: Duration, waits: Duratio
         client_pubkey: keys.public_key(),
         scheme: Scheme::Nip44,
         connection: connection.clone(),
-        event_id: event.id.unwrap(),
-        event,
+        held: Held::Sign { event_id: event.id.unwrap(), event },
+        ungranted: false,
         requested_at,
         expires_at: requested_at + waits,
     }
@@ -112,7 +113,7 @@ fn takes_only_the_requests_that_have_expired() {
 fn the_audit_detail_names_the_request_kind_and_event_and_never_the_content() {
     let p = pending(&connection("c1", "m1"), Duration::zero(), Duration::minutes(30));
     let detail = p.audit_detail();
-    assert_eq!(detail, format!("request={};kind=1;event_id={}", p.id, p.event_id.to_hex()));
+    assert_eq!(detail, format!("request={};kind=1;event_id={}", p.id, p.binding()));
     assert!(!detail.contains("hello"));
 }
 

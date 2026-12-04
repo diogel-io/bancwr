@@ -129,11 +129,13 @@ describe('Connections page', () => {
     expect(form.exists()).toBe(true)
     expect(form.find('#issue-token-for').exists()).toBe(false)
     expect(form.find('[data-testid="issue-token-approval"]').exists()).toBe(false)
+    expect(form.find('[data-testid="issue-token-ask-ungranted"]').exists()).toBe(false)
     await form.find('input[maxlength="100"]').setValue('My phone')
     await form.trigger('submit')
     await vi.waitFor(() => expect(state.issued).toHaveLength(1))
     expect(state.issued[0]).toMatchObject({ for_pubkey: me, label: 'My phone' })
     expect(state.issued[0]).not.toHaveProperty('approval_kinds')
+    expect(state.issued[0]).not.toHaveProperty('ask_ungranted')
     await vi.waitFor(() => expect(component.find('[data-testid="issued-uri"]').exists()).toBe(true))
   })
 
@@ -338,6 +340,23 @@ describe('Connections page', () => {
     await form.trigger('submit')
     await vi.waitFor(() => expect(state.issued).toHaveLength(1))
     expect(state.issued[0]).not.toHaveProperty('approval_kinds')
+    expect(state.issued[0]).not.toHaveProperty('ask_ungranted')
+  })
+
+  it('issues a token that asks before refusing, and shows it on tokens and connections (#163)', async () => {
+    state.connections = [connection({ id: 'c1', ask_ungranted: true })]
+    state.tokens = [{ id: 't1', for_pubkey: other, issued_by: me, label: 'Bot', kinds: [1], methods: [], created_at: new Date().toISOString(), expires_at: new Date(Date.now() + 3_600_000).toISOString(), used_at: null, revoked_at: null, connection_lifetime_hours: null, rate_per_minute: 60, rate_burst: 20, approval_kinds: [], ask_ungranted: true } satisfies Nip46Token]
+    const component = await mount('administrator')
+    await flushPromises()
+    expect(component.find('[data-connection="c1"] [data-testid="connection-ask-ungranted"]').text()).toBe('asks before refusing other kinds and methods')
+    expect(component.find('[data-token="t1"] [data-testid="token-ask-ungranted"]').text()).toBe('asks before refusing other kinds and methods')
+
+    const form = component.find('[data-testid="issue-token"]')
+    await form.find('input[maxlength="100"]').setValue('Curious bot')
+    await form.find('#issue-token-ask-ungranted').trigger('click')
+    await form.trigger('submit')
+    await vi.waitFor(() => expect(state.issued).toHaveLength(1))
+    expect(state.issued[0]).toMatchObject({ label: 'Curious bot', ask_ungranted: true })
   })
 
   it('offers no identity choice on a bunker with one identity (#103)', async () => {
