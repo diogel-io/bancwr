@@ -60,7 +60,8 @@ pub fn check(template: &EventTemplate, identity: PublicKey, now: i64) -> Result<
             format!("The console can only sign a profile, follow list, relay list or image upload, not kind {}.", template.kind),
         ));
     }
-    if (template.created_at - now).abs() > MAX_CLOCK_SKEW_SECONDS {
+    // `abs_diff` can't overflow, whatever `created_at` the template carries (#161).
+    if template.created_at.abs_diff(now) > MAX_CLOCK_SKEW_SECONDS.unsigned_abs() {
         return Err(refuse("bad_created_at", "The event's time is too far from the bunker's clock. Check this computer's clock and try again."));
     }
     if template.content.len() > MAX_CONTENT_BYTES {
