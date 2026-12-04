@@ -5,4 +5,11 @@
 #   # libfoo in the distroless base; fixed upstream, not yet in Debian. Review 2026-11-01.
 #   CVE-2026-00000
 #
-# Empty: nothing is accepted.
+
+# libssl3t64 3.5.9-1~deb13u1 in both distroless debian13 bases (cc for the backend, nodejs24 for
+# the frontend): denial of service in OpenSSL's QUIC code, fixed in 3.5.10-1~deb13u1, which the
+# distroless images had not picked up on 2026-12-04. Neither image uses QUIC: the bunker and the
+# console reach relays over WebSockets (TCP). The floating :nonroot tags pick up the fix when Google
+# republishes them. Review 2026-12-18: remove both lines once a fresh build no longer reports them.
+CVE-2026-107494
+CVE-2026-124709
