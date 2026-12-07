@@ -177,6 +177,24 @@ async fn signing_out_ends_that_session_only() {
     assert_eq!(response.status(), StatusCode::OK);
 }
 
+/// #158: a member's bunker session is read from its header only. A live session in the query
+/// string, under a valid HMAC that covers that query, is no session at all.
+#[tokio::test]
+async fn a_member_session_in_the_query_string_is_no_session() {
+    let app = common::spawn_with_member_proof(CONSOLE, &[]).await;
+    let admin = app.admin.public_key().to_hex();
+    let live = session(&app, &app.admin).await;
+
+    let path = format!("/api/bunker/team?{SESSION_HEADER}={live}");
+    let response = app.signed(Method::GET, &path, &admin).send().await.unwrap();
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(reason(response).await, "member_proof_required");
+
+    // The same session in its header still works, so it was the place that was refused.
+    let response = app.signed(Method::GET, "/api/bunker/team", &admin).header(SESSION_HEADER, &live).send().await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+}
+
 #[tokio::test]
 async fn a_removed_member_loses_access_whatever_their_session() {
     let app = common::spawn_with_member_proof(CONSOLE, &[]).await;

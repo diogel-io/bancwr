@@ -393,6 +393,37 @@ async fn an_identity_created_in_the_console_signs_at_once_and_its_key_never_leav
     assert_eq!(res.status(), StatusCode::BAD_REQUEST);
 }
 
+/// #158: no path that adds a key takes its public key from the caller. A create request that names
+/// one anyway gets an identity whose public key the bunker derived from the key it generated, so
+/// the console can never list one key while the bunker signs with another.
+#[tokio::test]
+async fn a_public_key_sent_with_a_new_identity_is_ignored_for_the_one_the_bunker_derives() {
+    let app = common::spawn(true).await;
+    let admin = app.admin.public_key().to_hex();
+    let claimed = Keys::generate().public_key();
+
+    let res = app
+        .signed(Method::POST, "/api/bunker/identities", &admin)
+        .json(&json!({ "label": "Sales", "pubkey": claimed.to_hex(), "npub": claimed.to_bech32().unwrap() }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::CREATED);
+    let created: IdentityResponse = res.json().await.unwrap();
+    let claimed = claimed.to_hex();
+    assert_ne!(created.pubkey, claimed);
+
+    // The claimed key is nowhere: not listed, not stored, not signing.
+    assert!(identities(&app, &admin).await.iter().all(|i| i.pubkey != claimed));
+    assert!(app.db.stored_identities().unwrap().iter().all(|i| i.pubkey != claimed));
+    assert!(!app.state.keyring.is_identity(&claimed).await);
+
+    // The stored key decrypts to the public key the bunker listed, which is the one it signs as.
+    let secret = Secret::of(&app, &created.pubkey);
+    assert_eq!(Keys::parse(&secret.hex).unwrap().public_key().to_hex(), created.pubkey);
+    assert!(app.state.keyring.is_identity(&created.pubkey).await);
+}
+
 #[tokio::test]
 async fn creating_an_identity_without_the_root_credential_changes_nothing() {
     let app = common::spawn_without_root_key(true, None).await;

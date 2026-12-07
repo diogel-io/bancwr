@@ -159,3 +159,20 @@ test.describe('across a frontend restart (#100)', () => {
     expect((await fetch(`${baseUrl()}/api/bunker/team`, { headers: { cookie: copy } })).status).toBe(401)
   })
 })
+
+// #158: the session is read from its cookie only. A live session's cookie value put in the query
+// string, where proxy logs, history and Referer would keep it, signs nobody in.
+test('a live session in the query string is no session', async () => {
+  const jar = cookieJarPost()
+  expect((await signInAs(process.env.E2E_ADMIN_NSEC!, baseUrl(), jar.post)).status).toBe(200)
+  const cookie = jar.cookie()
+  const [name, value] = [cookie.slice(0, cookie.indexOf('=')), cookie.slice(cookie.indexOf('=') + 1)]
+  expect(name).toBe('bancwr-session')
+  const query = new URLSearchParams({ [name]: value, session: value, token: value }).toString()
+
+  for (const path of ['/api/auth/session', '/api/bunker/team']) {
+    expect((await fetch(`${baseUrl()}${path}?${query}`)).status, path).toBe(401)
+    // The same value as a cookie still works, so it was the place that was refused.
+    expect((await fetch(`${baseUrl()}${path}`, { headers: { cookie } })).status, path).toBe(200)
+  }
+})

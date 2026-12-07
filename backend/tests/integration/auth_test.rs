@@ -118,6 +118,35 @@ async fn every_api_route_is_401_without_a_signature() {
     }
 }
 
+/// #158: the proxy's credentials are read from headers only. A valid signature moved from the
+/// headers into the query string, where proxy logs, history and `Referer` would keep it, is no
+/// credential at all.
+#[tokio::test]
+async fn every_api_route_is_401_with_its_signature_in_the_query_string() {
+    let app = common::spawn(true).await;
+    let admin = app.admin.public_key().to_hex();
+    for route in ROUTES {
+        let mut request = request_for(&app, route, &admin).build();
+        let credentials: Vec<(String, String)> = request
+            .headers()
+            .iter()
+            .filter(|(name, _)| name.as_str().starts_with("x-bancwr-"))
+            .map(|(name, value)| (name.to_string(), value.to_str().unwrap().to_string()))
+            .collect();
+        assert_eq!(credentials.len(), 4, "{} {}", route.method, route.path);
+        for (name, _) in &credentials {
+            request.headers_mut().remove(name.as_str());
+        }
+        request.url_mut().query_pairs_mut().extend_pairs(&credentials);
+
+        let res = app.client.execute(request).await.unwrap();
+        assert_eq!(res.status(), StatusCode::UNAUTHORIZED, "{} {}", route.method, route.path);
+        let body = body(res).await;
+        assert_eq!(body["error"], "not_authenticated", "{} {}", route.method, route.path);
+        assert_eq!(body["reason"], "missing", "{} {}", route.method, route.path);
+    }
+}
+
 #[tokio::test]
 async fn a_signature_under_another_secret_or_for_another_request_is_401() {
     let app = common::spawn(true).await;
