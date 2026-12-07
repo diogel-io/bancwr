@@ -1473,3 +1473,51 @@ async fn a_resend_does_not_count_against_the_rate_limit() {
     assert_eq!(sign(&s, &gated, Kind::TextNote).await.result.as_deref(), Some("auth_url"));
     assert_eq!(s.handler.approvals_pending(), 2);
 }
+
+/// A setup whose bunker signer the test can hold, so an approval can be stopped part-way: holding
+/// its write lock makes `approve` wait to sign, after it has taken the request from the queue.
+const PAUSED: std::time::Duration = std::time::Duration::from_secs(5);
+
+fn pausable_setup() -> (Setup, Arc<RwLock<Signer>>) {
+    let s = setup();
+    let signer = Arc::new(RwLock::new(Signer::new(s.bunker.secret_key().clone())));
+    let handler = Nip46Handler::new(signer.clone(), s.db.clone());
+    (Setup { handler, ..s }, signer)
+}
+
+#[tokio::test]
+async fn a_copy_arriving_while_its_request_is_approved_is_not_held_again() {
+    let (s, signer) = pausable_setup();
+    let client = connected_gated(&s, &[1]).await;
+    let asked = sign_request(&client, "deciding-1", "hello");
+    assert!(matches!(s.handler.handle(asked.clone(), client.public_key(), Scheme::Nip44).await, Nip46Outcome::Held { .. }));
+    let pending = s.handler.pending_approvals(None).remove(0);
+
+    // Signing waits on the lock, so the approval stops once it has taken the request.
+    let binding = pending.binding();
+    let held = signer.write().await;
+    let (approved, ()) = tokio::join!(s.handler.approve(pending.id, &binding, Some(ADMIN), None), async {
+        while s.handler.approvals_pending() != 0 {
+            tokio::task::yield_now().await;
+        }
+        // The same request again, mid-decision: it is the request being decided. Were it taken for
+        // a new request, its preview would wait on the signer this test holds, hence the timeout.
+        let resent = tokio::time::timeout(PAUSED, s.handler.handle(asked.clone(), client.public_key(), Scheme::Nip44)).await.expect("held as a new request");
+        assert!(matches!(resent, Nip46Outcome::AlreadyHeld { pending_id } if pending_id == pending.id), "{:?}", resent);
+        // Another request under its id is refused.
+        let other = tokio::time::timeout(PAUSED, s.handler.handle(sign_request(&client, "deciding-1", "something else"), client.public_key(), Scheme::Nip44)).await.expect("held as a new request");
+        assert!(matches!(&other, Nip46Outcome::Reply(r) if r.error.as_deref() == Some(ALREADY_WAITING)), "{:?}", other);
+        assert_eq!(s.handler.approvals_pending(), 0, "nothing new waits");
+        drop(held);
+    });
+
+    let reply = approved.unwrap();
+    assert_eq!(reply.response.id, "deciding-1");
+    assert!(reply.response.result.is_some());
+    assert_eq!(s.db.signature_count().unwrap(), 1, "signed once");
+    assert!(s.handler.pending_approvals(None).is_empty());
+    assert_eq!(approval_events(&s).iter().filter(|e| e.action == "approval_requested").count(), 1);
+
+    // Once decided, the id is free: the same request again is a new one.
+    assert!(matches!(s.handler.handle(asked, client.public_key(), Scheme::Nip44).await, Nip46Outcome::Held { .. }));
+}
