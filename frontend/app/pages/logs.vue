@@ -4,14 +4,26 @@ import type { LogEntry, LogExportFormat } from '#shared/types/bunker'
 import { isForbidden } from '~/utils/access'
 import { LOG_PAGE_SIZE, defaultExportRange, exportRangeError, exportUrl, olderLogsUrl } from '~/utils/logs'
 
+// With several bunkers (#151), one bunker's log at a time, chosen here: the default, when the member
+// administers it. Each bunker pages its own log by its own cursor, so pages from several cannot be
+// merged without showing gaps. With one bunker nothing is chosen, as before.
+const { bunkers, several, ensure, base } = useBunkers()
+await ensure()
+// Only the bunkers the member administers: the log is theirs alone.
+const logBunkers = computed(() => bunkers.value.filter(b => b.role === 'administrator'))
+const bunker = ref(logBunkers.value.find(b => b.default)?.id ?? logBunkers.value[0]?.id)
+const bunkerItems = computed(() => logBunkers.value.map(b => ({ label: b.status === 'unreachable' ? `${b.label} (unreachable)` : b.label, value: b.id })))
+const logBase = computed(() => base(bunker.value))
+
 // The whole signing log, a page at a time (#96): the newest 100, then older pages on request.
-const { data: logs, error } = await useFetch<LogEntry[]>('/api/bunker/logs', { key: 'logs-full' })
+// Keyed by bunker, so each bunker's log is its own cached read.
+const { data: logs, error } = await useFetch<LogEntry[]>(() => `${logBase.value}/logs`, { key: () => `logs-full:${logBase.value}` })
 
 const older = ref<LogEntry[]>([])
 const rows = computed(() => [...(logs.value ?? []), ...older.value])
 /** A short page means the log has no more rows. */
 const lastPageLength = ref<number>()
-watch(logs, () => {
+watch([logs, bunker], () => {
   older.value = []
   lastPageLength.value = undefined
 })
@@ -24,7 +36,7 @@ async function loadOlder() {
   loading.value = true
   loadError.value = undefined
   try {
-    const page = await $fetch<LogEntry[]>(olderLogsUrl(rows.value))
+    const page = await $fetch<LogEntry[]>(olderLogsUrl(rows.value, LOG_PAGE_SIZE, logBase.value))
     older.value = [...older.value, ...page]
     lastPageLength.value = page.length
   } catch {
@@ -44,7 +56,7 @@ const formats = [
   { label: 'JSON Lines', value: 'jsonl' }
 ]
 const rangeError = computed(() => exportRangeError(from.value, to.value))
-const downloadUrl = computed(() => rangeError.value ? undefined : exportUrl(format.value, from.value, to.value))
+const downloadUrl = computed(() => rangeError.value ? undefined : exportUrl(format.value, from.value, to.value, logBase.value))
 </script>
 
 <template>
@@ -54,7 +66,29 @@ const downloadUrl = computed(() => rangeError.value ? undefined : exportUrl(form
     </template>
 
     <template #body>
+      <UFormField
+        v-if="several"
+        label="Bunker"
+        help="Each bunker keeps its own log. The export and the list below are this bunker's."
+        class="max-w-sm"
+      >
+        <USelect
+          v-model="bunker"
+          :items="bunkerItems"
+          class="w-full"
+          data-testid="log-bunker"
+        />
+      </UFormField>
       <ForbiddenNotice v-if="isForbidden(error)" />
+      <UAlert
+        v-else-if="several && error"
+        color="error"
+        variant="subtle"
+        icon="i-lucide-unplug"
+        title="That bunker didn't answer"
+        description="Its log can't be read until it does. The other bunkers keep working."
+        data-testid="log-unreachable"
+      />
       <div
         v-else
         class="space-y-6"
@@ -116,7 +150,10 @@ const downloadUrl = computed(() => rangeError.value ? undefined : exportUrl(form
         </UCard>
 
         <UCard>
-          <ActivityLog :rows="rows" />
+          <ActivityLog
+            :rows="rows"
+            :bunker="several ? bunker : undefined"
+          />
           <template
             v-if="hasMore || loadError"
             #footer

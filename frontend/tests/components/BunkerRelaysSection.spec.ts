@@ -8,7 +8,8 @@ import { readBody, setResponseStatus } from 'h3'
 import { FakeRelays, nostrEvent } from '../helpers/relays'
 import Section from '~/components/bunker-relays/Section.vue'
 import type { BunkerRelays } from '#shared/types/bunker'
-import { clearNuxtData } from '#imports'
+import { clearNuxtData, useState } from '#imports'
+import type { BunkerSummary } from '#shared/types/bunkers'
 
 const { holder } = vi.hoisted(() => ({ holder: { io: undefined as unknown } }))
 vi.mock('~/utils/relay-io', () => ({ createRelayIO: () => holder.io }))
@@ -37,8 +38,19 @@ const console_ = (...urls: string[]): BunkerRelays => ({ source: 'console', nip4
 type Mounted = Awaited<ReturnType<typeof mountSuspended>>
 type Element_ = DOMWrapper<Element>
 
-async function mount(): Promise<Mounted> {
-  const component = await mountSuspended(Section)
+// Another bunker's relays (#151), at its own path.
+let rootPuts: { relays: string[] }[]
+registerEndpoint('/api/bunkers/root/relays', async (event) => {
+  if (event.method === 'PUT') {
+    const body = await readBody<{ relays: string[] }>(event)
+    rootPuts.push(body)
+    return { source: 'console', nip46_enabled: true, relays: body.relays.map(url => ({ url, connected: false })) }
+  }
+  return { source: 'console', nip46_enabled: true, relays: [{ url: 'wss://root.example', connected: true }] }
+})
+
+async function mount(props: Record<string, unknown> = {}): Promise<Mounted> {
+  const component = await mountSuspended(Section, { props })
   await flushPromises()
   return component
 }
@@ -60,6 +72,10 @@ async function save(c: Mounted) {
 describe('Bunker relays section', () => {
   beforeEach(async () => {
     await clearNuxtData()
+    // The bunker list is shared state: back to unread, as on a fresh page load.
+    useState('bunkers').value = []
+    useState('bunkers-loaded').value = false
+    rootPuts = []
     puts = []
     refusal = undefined
     holder.io = new FakeRelays()
@@ -223,5 +239,20 @@ describe('Bunker relays section', () => {
     await flushPromises()
     expect(c.find('[data-testid="bunker-relays-none"]').exists()).toBe(false)
     expect(c.find('[data-testid="bunker-relays-save"]').attributes('disabled')).toBeUndefined()
+  })
+
+  it('reads and saves another bunker\'s relays at that bunker, under its label (#151)', async () => {
+    const summary = (id: string, label: string, isDefault: boolean): BunkerSummary =>
+      ({ id, label, default: isDefault, status: 'healthy', pubkey: null, identities: [], role: 'administrator', signedIn: true })
+    useState<BunkerSummary[]>('bunkers').value = [summary('main', 'Main office', true), summary('root', 'Root vault', false)]
+    current = console_('wss://main.example')
+    const c = await mount({ bunker: 'root', label: 'Root vault' })
+
+    expect(c.find('h2').text()).toBe('Bunker relays: Root vault')
+    expect(rows(c).map((r: Element_) => r.attributes('data-relay'))).toEqual(['wss://root.example'])
+    await addByAddress(c, 'wss://root-b.example')
+    await save(c)
+    await vi.waitFor(() => expect(rootPuts).toEqual([{ relays: ['wss://root.example', 'wss://root-b.example'] }]))
+    expect(puts).toEqual([])
   })
 })

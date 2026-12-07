@@ -8,9 +8,10 @@ import { defineComponent, h } from 'vue'
 import { createError, readBody } from 'h3'
 import { UApp } from '#components'
 import type { PendingApproval, Role } from '#shared/types/bunker'
+import type { BunkerSummary } from '#shared/types/bunkers'
 import { signInAs } from '../helpers/session'
 import Approvals from '~/pages/approvals/index.vue'
-import { clearNuxtData } from '#imports'
+import { clearNuxtData, useState } from '#imports'
 import { npubEncode } from 'nostr-tools/nip19'
 
 const me = 'a'.repeat(64)
@@ -26,10 +27,24 @@ const state = vi.hoisted(() => ({
   pending: [] as unknown[],
   decisions: [] as { path: string, body: unknown }[],
   refuse: undefined as string | undefined,
-  identities: [] as unknown[]
+  identities: [] as unknown[],
+  bunkers: [] as unknown[],
+  rootPending: [] as unknown[]
 }))
 
 registerEndpoint('/api/bunker/identities', () => state.identities)
+registerEndpoint('/api/bunkers', () => state.bunkers)
+// A second bunker (#151), reached at /api/bunkers/root/*.
+registerEndpoint('/api/bunkers/root/identities', () => [])
+registerEndpoint('/api/bunkers/root/approvals', () => state.rootPending)
+registerEndpoint('/api/bunkers/root/approvals/p2/approve', {
+  method: 'POST',
+  handler: async (event) => {
+    state.decisions.push({ path: 'root/approve', body: await readBody(event) })
+    state.rootPending = []
+    return { success: true }
+  }
+})
 
 registerEndpoint('/api/bunker/status', () => ({ status: 'healthy', pubkey: 'npub1test', version: '0.1.0', checks: [] }))
 registerEndpoint('/api/bunker/approvals', () => state.pending)
@@ -70,7 +85,10 @@ describe('Approvals page', () => {
   beforeEach(async () => {
     document.body.innerHTML = ''
     await clearNuxtData()
-    Object.assign(state, { pending: [], decisions: [], refuse: undefined, identities: [] })
+    // Set rather than cleared: a page still mounted reads it (#151).
+    useState('bunkers').value = []
+    useState('bunkers-loaded').value = false
+    Object.assign(state, { pending: [], decisions: [], refuse: undefined, identities: [], bunkers: [], rootPending: [] })
   })
 
   it('says when nothing is waiting', async () => {
@@ -293,5 +311,42 @@ describe('Approvals page', () => {
     await card.find('[data-testid="approval-show-all"]').trigger('click')
     expect(card.find('[data-testid="approval-content"]').text()).toBe(`${'a'.repeat(4999)}[U+202E]`)
     expect(card.find('[data-testid="approval-cut"]').exists()).toBe(false)
+  })
+
+  // Several bunkers (#151).
+
+  const bunker = (id: string, over: Partial<BunkerSummary> = {}): BunkerSummary => ({
+    id, label: id === 'main' ? 'Main' : 'Root', default: id === 'main', status: 'healthy', pubkey: null, identities: [], role: 'administrator', signedIn: true, ...over
+  })
+
+  it('lists every bunker\'s held requests, names the bunker, and decides each on its own', async () => {
+    state.bunkers = [bunker('main'), bunker('root')]
+    state.pending = [waiting()]
+    state.rootPending = [waiting({ id: 'p2', client_name: 'Rooted' })]
+    const component = await mount('administrator')
+    await vi.waitFor(() => expect(component.find('[data-approval="p2"]').exists()).toBe(true))
+    expect(component.find('[data-approval="p1"] [data-testid="approval-bunker"]').text()).toBe('as its primary identity on Main')
+    expect(component.find('[data-approval="p2"] [data-testid="approval-bunker"]').text()).toBe('as its primary identity on Root')
+    await component.find('[data-approval="p2"] [data-testid="approval-approve"]').trigger('click')
+    await vi.waitFor(() => expect(state.decisions).toHaveLength(1))
+    expect(state.decisions[0]).toEqual({ path: 'root/approve', body: { event_id: 'e'.repeat(64) } })
+  })
+
+  it('offers no decision on a bunker the member only signs on', async () => {
+    state.bunkers = [bunker('main', { role: 'signer' }), bunker('root')]
+    state.pending = [waiting()]
+    state.rootPending = [waiting({ id: 'p2' })]
+    const component = await mount('signer')
+    await vi.waitFor(() => expect(component.find('[data-approval="p2"]').exists()).toBe(true))
+    expect(component.find('[data-approval="p1"] [data-testid="approval-approve"]').exists()).toBe(false)
+    expect(component.find('[data-approval="p2"] [data-testid="approval-approve"]').exists()).toBe(true)
+  })
+
+  it('names no bunker when the member is on one', async () => {
+    state.bunkers = [bunker('main'), bunker('root', { role: null })]
+    state.pending = [waiting()]
+    const component = await mount('administrator')
+    expect(component.find('[data-approval="p1"]').exists()).toBe(true)
+    expect(component.find('[data-testid="approval-bunker"]').exists()).toBe(false)
   })
 })

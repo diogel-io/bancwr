@@ -154,9 +154,9 @@ With `BANCWR_MEMBER_PROOF=required` the console's signature no longer says alone
 member identity is accepted only with a bunker session started from that member's own sign-in, sent
 as `x-bancwr-member-session`. Without one, or with one started for another pubkey, the request is
 `401 {"error":"not_authenticated","reason":"member_proof_required"}`. The `service` identity needs
-none. `required` needs `BANCWR_CONSOLE_URL`; the bunker refuses to start without it. The default is
-`off`, which keeps the routes below answering `404 {"error":"member_proof_off"}` and the signature
-deciding as before.
+none. `required` is the default, and needs `BANCWR_CONSOLE_URL`; the bunker refuses to start without
+it. `off` is only for an older console run apart from the bunker during an upgrade: the routes below
+then answer `404 {"error":"member_proof_off"}` and the signature decides alone, as before 0.2.0.
 
 1. `POST /api/bunker/auth/challenge`, as `service`: `{"challenge": "<64 hex>"}`, single use, for
    300 s. At most 1,000 wait at once; past that, 429 `too_many_challenges`.

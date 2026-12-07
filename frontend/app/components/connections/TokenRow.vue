@@ -3,7 +3,8 @@
 import type { Nip46Token } from '#shared/types/bunker'
 import { kindLabel, lifetimeLabel, methodLabel, rateLimitLabel, relativeTime } from '~/utils/connections'
 
-defineProps<{ token: Nip46Token, forName: string, identityLabel?: string }>()
+// The bunker it is on (#151) is named only when the console manages several.
+defineProps<{ token: Nip46Token, forName: string, identityLabel?: string, bunkerLabel?: string }>()
 const emit = defineEmits<{ revoke: [] }>()
 </script>
 
@@ -20,6 +21,9 @@ const emit = defineEmits<{ revoke: [] }>()
         For {{ forName }}
         <template v-if="identityLabel">
           · <span data-testid="token-identity">signs as {{ identityLabel }}</span>
+        </template>
+        <template v-if="bunkerLabel">
+          · <span data-testid="token-bunker">on {{ bunkerLabel }}</span>
         </template>
         <template v-if="token.kinds.length">
           · may sign {{ token.kinds.map(kindLabel).join(', ') }}

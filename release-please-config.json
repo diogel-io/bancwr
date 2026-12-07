@@ -25,7 +25,7 @@
       "release-type": "simple",
       "package-name": "bancwr",
       "changelog-path": "CHANGELOG.md",
-      "extra-files": [{ "type": "generic", "path": "compose.yaml" }]
+      "extra-files": [{ "type": "generic", "path": "compose.yaml" }, { "type": "generic", "path": "compose.several-bunkers.yaml" }]
     }
   }
 }

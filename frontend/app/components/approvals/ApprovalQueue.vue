@@ -16,8 +16,12 @@
 // with a warning; a kind 27235 login shows the site and path it is for; a `p` tag shows its npub; a
 // date more than a day from when the bunker received the request is flagged; and long text is cut
 // until the approver asks to see it all. None of it changes what is signed.
+//
+// With several bunkers (#151) every bunker's held requests are listed, each named with its bunker,
+// and each is decided on its own bunker, by whoever administers it or leads the department there.
 import { npubEncode } from 'nostr-tools/nip19'
 import type { ApprovalScope, ApproveRequest, EncryptionMethod, PendingApproval } from '#shared/types/bunker'
+import type { OnBunker } from '~/composables/useBunkers'
 import { isForbidden } from '~/utils/access'
 import { bunkerRefusal } from '~/utils/bunker-error'
 import { isDecrypt, kindLabel, methodLabel, relativeTime } from '~/utils/connections'
@@ -27,13 +31,31 @@ import { clockSkew, describeSkew, httpAuthTarget, preview, pTagNpub, type HttpAu
 const props = defineProps<{ focus?: string }>()
 
 const auth = useAuth()
-const isAdministrator = computed(() => auth.state.value.status === 'signed-in' && auth.state.value.role === 'administrator')
+const { bunkers, several: severalBunkers, base, label: bunkerLabel } = useBunkers()
+/** Whether the member administers a request's bunker: their role there, with several (#151). */
+function administers(bunker: string | undefined): boolean {
+  if (!severalBunkers.value) return auth.state.value.status === 'signed-in' && auth.state.value.role === 'administrator'
+  const id = bunker ?? bunkers.value.find(b => b.default)?.id
+  return bunkers.value.find(b => b.id === id)?.role === 'administrator'
+}
+const isAdministrator = computed(() => (auth.state.value.status === 'signed-in' && auth.state.value.role === 'administrator')
+  || (severalBunkers.value && bunkers.value.some(b => b.role === 'administrator')))
 // Administrators decide every request, and a lead their departments' (#147); the bunker checks it.
-const { leads, isLead } = useIdentities()
-const mayDecide = (request: PendingApproval) => isAdministrator.value || leads(request.identity_pubkey)
+const { list: identities, isLead } = useIdentities()
+/** The identity a request signs as, on its own bunker: each bunker has its own primary (#151). */
+function identityOf(request: OnBunker<PendingApproval>) {
+  const onBunker = identities.value.filter(i => !request.bunker || !i.bunker || i.bunker === request.bunker)
+  return request.identity_pubkey ? onBunker.find(i => i.pubkey === request.identity_pubkey) : onBunker.find(i => i.is_primary)
+}
+const mayDecide = (request: OnBunker<PendingApproval>) => administers(request.bunker) || identityOf(request)?.my_role === 'lead'
+/** "Brand B on Root": the identity and the bunker a request is held on, named with several bunkers. */
+function heldOn(request: OnBunker<PendingApproval>): string {
+  const identity = identityOf(request)?.label ?? (request.identity_pubkey ? `${request.identity_pubkey.slice(0, 8)}…` : 'its primary identity')
+  return `${identity} on ${bunkerLabel(request.bunker)}`
+}
 const self = computed(() => auth.state.value.status === 'signed-in' ? auth.state.value.pubkey : '')
 
-const { data, error, refresh } = useFetch<PendingApproval[]>('/api/bunker/approvals', { key: 'approvals', default: () => [] })
+const { data, error, refresh } = useAllBunkers<PendingApproval>('/approvals', 'approvals')
 const requests = computed(() => data.value ?? [])
 const focused = computed(() => props.focus && requests.value.find(r => r.id === props.focus))
 
@@ -95,7 +117,7 @@ function approvedMessage(request: PendingApproval, scope: ApprovalScope, settled
   return `Approved always: ${done} The app may now do this without asking.${others}`
 }
 
-async function decide(request: PendingApproval, decision: 'approve' | 'reject', scope: ApprovalScope = 'once') {
+async function decide(request: OnBunker<PendingApproval>, decision: 'approve' | 'reject', scope: ApprovalScope = 'once') {
   busy.value = request.id
   actionError.value = undefined
   decided.value = undefined
@@ -103,7 +125,8 @@ async function decide(request: PendingApproval, decision: 'approve' | 'reject', 
   // Approving names exactly what was shown: the event id, or an encryption call's digest.
   const binding: ApproveRequest = request.digest ? { digest: request.digest } : { event_id: request.event_id ?? undefined }
   try {
-    const answer = await $fetch<{ settled?: number }>(`/api/bunker/approvals/${encodeURIComponent(request.id)}/${decision}`, {
+    // To the bunker holding the request (#151).
+    const answer = await $fetch<{ settled?: number }>(`${base(request.bunker)}/approvals/${encodeURIComponent(request.id)}/${decision}`, {
       method: 'POST',
       body: decision === 'approve'
         ? { ...binding, ...(scope === 'always' ? { scope } : {}), ...(note ? { note } : {}) }
@@ -218,7 +241,7 @@ function exact(iso: string): string {
 
     <UCard
       v-for="request in requests"
-      :key="request.id"
+      :key="`${request.bunker ?? ''}:${request.id}`"
       :data-approval="request.id"
       :class="request.id === focus ? 'ring-2 ring-primary' : undefined"
     >
@@ -247,6 +270,9 @@ function exact(iso: string): string {
         </div>
         <p class="text-sm text-muted">
           From <ApprovalsApprovalText :text="request.client_name ?? 'an unnamed app'" /> (unverified), connected for <ApprovalsApprovalText :text="who(request)" />
+          <template v-if="severalBunkers">
+            · <span data-testid="approval-bunker">as {{ heldOn(request) }}</span>
+          </template>
         </p>
       </template>
 

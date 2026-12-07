@@ -1,0 +1,75 @@
+# A second bunker behind the same console (#151), used beside compose.yaml:
+#
+#   podman compose -f compose.yaml -f compose.several-bunkers.yaml up -d
+#
+# The second bunker ("root" here, such as a company root identity kept apart from the brands)
+# shares nothing with the first: its own data directory, root credential, backup passphrase and
+# proxy secret, each in a file of its own, and no shared mounts. Like every bunker it checks each
+# member's own sign-in (member proof, on by default), so the console's secret alone can't claim a
+# member to it. Separation is only as good as the host: on one machine, whoever controls the host
+# controls both. See "Running several bunkers" in docs/operating.md for creating its files and
+# importing its key.
+services:
+    bunker:
+      # With NUXT_BUNKERS each bunker's proxy secret is a file of its own, never .env's
+      # BANCWR_PROXY_SECRET, which the override sets empty so only the file is read.
+      environment:
+        - BANCWR_PROXY_SECRET=
+        - BANCWR_PROXY_SECRET_FILE=/run/secrets/bancwr_proxy_secret
+      secrets:
+        - bancwr_proxy_secret
+
+    bunker-root:
+      image: ghcr.io/diogel-io/bancwr-diogel-backend:0.1.1 # x-release-please-version
+      container_name: bancwr-bunker-root
+      restart: unless-stopped
+      healthcheck:
+        test: ["CMD", "bunker", "healthcheck"]
+        interval: 30s
+        timeout: 5s
+        start_period: 5s
+        retries: 3
+      environment:
+        - BANCWR_ROOT_KEY_FILE=/run/secrets/root_root_key
+        - BANCWR_BACKUP_KEY_FILE=/run/secrets/root_backup_key
+        - BANCWR_PROXY_SECRET_FILE=/run/secrets/root_proxy_secret
+        # Its own first administrator: often the same person as the main bunker's, never required to be.
+        - BANCWR_ADMIN_PUBKEY=${BANCWR_ROOT_ADMIN_PUBKEY:-}
+        - BUNKER_PORT=3000
+        - RUST_LOG=info
+        - DATABASE_PATH=/data/bancwr.db
+        - NIP46_ENABLED=${NIP46_ENABLED:-true}
+        # Its own relays, chosen under Config for this bunker; empty uses those.
+        - NIP46_RELAYS=${ROOT_NIP46_RELAYS:-}
+        - BANCWR_CONSOLE_URL=${NUXT_SITE_ORIGIN:?Set NUXT_SITE_ORIGIN in .env, such as https://bancwr.example}
+        - BANCWR_MEMBER_PROOF=${BANCWR_MEMBER_PROOF:-}
+      # Owned by UID 65532, as ./data is. Never the same directory as another bunker's.
+      volumes:
+        - ./data-root:/data:Z
+      secrets:
+        - root_root_key
+        - root_backup_key
+        - root_proxy_secret
+
+    frontend:
+      environment:
+        # Every bunker this console manages, the default first. NUXT_PROXY_SECRET is then unused.
+        - 'NUXT_BUNKERS=[{"id":"main","label":"Bancwr","origin":"http://bunker:3000","secretFile":"/run/secrets/bancwr_proxy_secret"},{"id":"root","label":"Company root","origin":"http://bunker-root:3000","secretFile":"/run/secrets/root_proxy_secret"}]'
+        - NUXT_PROXY_SECRET=
+      secrets:
+        - bancwr_proxy_secret
+        - root_proxy_secret
+      depends_on:
+        - bunker-root
+
+# Each 64 hex characters (openssl rand -hex 32), owned by UID 65532, mode 0400. The root bunker's
+# files live in ./secrets-root, apart from the main bunker's.
+secrets:
+    bancwr_proxy_secret:
+      file: ./secrets/bancwr_proxy_secret
+    root_root_key:
+      file: ./secrets-root/bancwr_root_key
+    root_backup_key:
+      file: ./secrets-root/bancwr_backup_key
+    root_proxy_secret:
+      file: ./secrets-root/bancwr_proxy_secret

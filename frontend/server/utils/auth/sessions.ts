@@ -9,17 +9,30 @@
 // cannot rebuild a cookie (which is sealed with NUXT_SESSION_PASSWORD besides). Without the setting
 // (pnpm dev, the unit tests) the store is in memory, as it was before. One frontend instance only,
 // as compose.yaml runs it.
+//
+// Since #151 each entry also holds the session every member-proof bunker started for the member,
+// by bunker id: bearer tokens for that bunker, so whoever reads this store holds them until they
+// expire (12 h; threat model A13). An entry from before #151 has none, and is ended when read, so
+// the member signs in again and each bunker checks them. The store also keeps the keys each bunker
+// last reported holding, so sign-in can refuse them (ADR rule 10) while that bunker is down.
 import { createHash, randomBytes } from 'node:crypto'
 import { createStorage, type Storage } from 'unstorage'
 import memoryDriver from 'unstorage/drivers/memory'
 import { SESSION_MAX_AGE_SECONDS } from './constants'
 
-interface LiveSession {
+export interface LiveSession {
   pubkey: string
   expiresAt: number
+  /** The session each member-proof bunker started for this member, by bunker id (#151). */
+  bunkers: Record<string, string>
 }
 
 const STORE_KEY = /^[0-9a-f]{64}$/
+/**
+ * Where a bunker's last reported keys are kept: not an entry, so the sweep leaves it. No `:`, which
+ * the file store would turn into a directory.
+ */
+const KEYS_PREFIX = 'bunker-keys-'
 
 /** The store key for a session id: its SHA-256, so the store never holds a usable id. */
 export function sessionStoreKey(id: string): string {
@@ -28,9 +41,12 @@ export function sessionStoreKey(id: string): string {
 
 function liveSession(value: unknown): LiveSession | undefined {
   if (typeof value !== 'object' || value === null) return undefined
-  const { pubkey, expiresAt } = value as Partial<LiveSession>
+  const { pubkey, expiresAt, bunkers } = value as Partial<LiveSession>
   if (typeof pubkey !== 'string' || typeof expiresAt !== 'number') return undefined
-  return { pubkey, expiresAt }
+  // An entry from before #151 holds no bunker sessions: unreadable now, so it is ended.
+  if (typeof bunkers !== 'object' || bunkers === null || Array.isArray(bunkers)) return undefined
+  const tokens = Object.entries(bunkers).filter((pair): pair is [string, string] => typeof pair[1] === 'string')
+  return { pubkey, expiresAt, bunkers: Object.fromEntries(tokens) }
 }
 
 export class SessionRegistry {
@@ -45,17 +61,22 @@ export class SessionRegistry {
     this.storage = storage
   }
 
-  /** Starts a session for this pubkey and returns its id. */
-  async create(pubkey: string): Promise<string> {
+  /** Starts a session for this pubkey, with each bunker's own session for it, and returns its id. */
+  async create(pubkey: string, bunkers: Record<string, string> = {}): Promise<string> {
     await this.sweep()
     const id = randomBytes(32).toString('hex')
-    const session: LiveSession = { pubkey, expiresAt: this.now() + this.maxAgeSeconds }
+    const session: LiveSession = { pubkey, expiresAt: this.now() + this.maxAgeSeconds, bunkers }
     await this.storage.setItem(sessionStoreKey(id), session)
     return id
   }
 
   /** The session's pubkey, if the id is live. An expired or unreadable entry is removed. */
   async pubkey(id: string | undefined): Promise<string | undefined> {
+    return (await this.live(id))?.pubkey
+  }
+
+  /** The session, with its bunker sessions, if the id is live. */
+  async live(id: string | undefined): Promise<LiveSession | undefined> {
     if (!id) return undefined
     const key = sessionStoreKey(id)
     const stored = await this.storage.getItem(key)
@@ -65,7 +86,18 @@ export class SessionRegistry {
       await this.storage.removeItem(key)
       return undefined
     }
-    return session.pubkey
+    return session
+  }
+
+  /** Keeps the keys a bunker reported holding, for when it next can't be asked (#151). */
+  async keepBunkerKeys(bunkerId: string, keys: string[]) {
+    await this.storage.setItem(`${KEYS_PREFIX}${bunkerId}`, keys)
+  }
+
+  /** The keys a bunker last reported holding, or undefined when it never has. */
+  async keptBunkerKeys(bunkerId: string): Promise<string[] | undefined> {
+    const kept = await this.storage.getItem(`${KEYS_PREFIX}${bunkerId}`)
+    return Array.isArray(kept) && kept.every(k => typeof k === 'string') ? kept as string[] : undefined
   }
 
   /** Ends the session. The entry is gone once this resolves, so a copy of its cookie fails. */

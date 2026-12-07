@@ -8,19 +8,23 @@ import { defineComponent, h } from 'vue'
 import { createError, getQuery, readBody } from 'h3'
 import { UApp } from '#components'
 import type { BunkerIdentity, LogEntry } from '#shared/types/bunker'
+import type { BunkerSummary } from '#shared/types/bunkers'
 import IdentitiesSection from '~/components/identities/IdentitiesSection.vue'
 import IdentityAccess from '~/components/identities/IdentityAccess.vue'
 import ActivityLog from '~/components/ActivityLog.vue'
 import Team from '~/pages/team/index.vue'
 import { signInAs } from '../helpers/session'
-import { clearNuxtData } from '#imports'
+import { clearNuxtData, useState } from '#imports'
 
 const PRIMARY = 'e'.repeat(64)
 const BRAND = '9'.repeat(64)
 const SAM = '5'.repeat(64)
+const VAULT = '4'.repeat(64)
 
 const state = vi.hoisted(() => ({
   identities: [] as unknown[],
+  bunkers: [] as unknown[],
+  rootIdentities: [] as unknown[],
   calls: [] as { method: string, path: string, body?: unknown }[],
   createRefusal: undefined as string | undefined
 }))
@@ -31,6 +35,8 @@ const two = (): BunkerIdentity[] => [
 ]
 
 // As the bunker lists them: a retired identity only with `?retired=true` (#146).
+// One bunker (#151) unless a test lists several: GET /api/bunkers answers at once.
+registerEndpoint('/api/bunkers', () => state.bunkers)
 registerEndpoint('/api/bunker/identities', {
   method: 'GET',
   handler: event => getQuery(event).retired === 'true'
@@ -106,7 +112,10 @@ describe('Identities', () => {
     document.body.innerHTML = ''
     await clearNuxtData()
     signInAs('administrator')
-    Object.assign(state, { identities: [], calls: [], createRefusal: undefined })
+    // The bunker list is shared state: back to unread, as on a fresh page load.
+    useState('bunkers').value = []
+    useState('bunkers-loaded').value = false
+    Object.assign(state, { identities: [], bunkers: [], rootIdentities: [], calls: [], createRefusal: undefined })
   })
 
   it('lists each identity on the Config page, marks the primary and one not loaded yet, and renames', async () => {
@@ -237,5 +246,106 @@ describe('Identities', () => {
     await clearNuxtData()
     const one = await mount(ActivityLog, { props: { rows } })
     expect(one.find('[data-testid="log-identity"]').exists()).toBe(false)
+  })
+})
+
+// Several bunkers (#151): the default, Main office, and Root vault, which the member administers,
+// and Archive, where they only sign.
+const summary = (id: string, label: string, role: string, isDefault = false): BunkerSummary =>
+  ({ id, label, default: isDefault, status: 'healthy', pubkey: `npub1${id}`, identities: [], role, signedIn: true })
+const several = (): BunkerSummary[] => [
+  summary('main', 'Main office', 'administrator', true),
+  summary('root', 'Root vault', 'administrator'),
+  summary('archive', 'Archive', 'signer')
+]
+const onRoot = (): BunkerIdentity[] => [
+  { pubkey: VAULT, npub: 'npub1vault', label: 'Vault', is_primary: true, available: true, members: [SAM] }
+]
+
+registerEndpoint('/api/bunkers/root/identities', { method: 'GET', handler: () => state.rootIdentities })
+registerEndpoint('/api/bunkers/archive/identities', { method: 'GET', handler: () => [] })
+registerEndpoint('/api/bunkers/root/identities', {
+  method: 'POST',
+  handler: async (event) => {
+    const body = await readBody(event)
+    state.calls.push({ method: 'POST', path: 'root/identities', body })
+    return { pubkey: 'd'.repeat(64), npub: 'npub1ops', label: body.label, is_primary: false, available: true, members: [] }
+  }
+})
+registerEndpoint(`/api/bunkers/root/identities/${VAULT}`, {
+  method: 'PATCH',
+  handler: async (event) => {
+    state.calls.push({ method: 'PATCH', path: `root/${VAULT}`, body: await readBody(event) })
+    return { success: true }
+  }
+})
+
+describe('Identities on several bunkers (#151)', () => {
+  afterEach(() => {
+    for (const wrapper of mounted) wrapper.unmount()
+    mounted = []
+  })
+
+  beforeEach(async () => {
+    document.body.innerHTML = ''
+    await clearNuxtData()
+    // The bunker list is shared state: back to unread, as on a fresh page load.
+    useState('bunkers').value = []
+    useState('bunkers-loaded').value = false
+    signInAs('administrator')
+    Object.assign(state, { identities: two(), bunkers: several(), rootIdentities: onRoot(), calls: [], createRefusal: undefined })
+  })
+
+  it('names each identity\'s bunker, and renames one on the bunker that holds it', async () => {
+    const component = await mount(inApp(IdentitiesSection), { attachTo: document.body })
+    await vi.waitFor(() => expect(component.findAll('[data-identity]').length).toBe(3))
+    expect(component.get(`[data-identity="${PRIMARY}"] [data-testid="identity-bunker"]`).text()).toBe('Main office')
+    expect(component.get(`[data-identity="${VAULT}"] [data-testid="identity-bunker"]`).text()).toBe('Root vault')
+
+    await component.findAll(`[data-identity="${VAULT}"] button`).find(b => b.text() === 'Rename')!.trigger('click')
+    await component.find(`[data-identity="${VAULT}"] input`).setValue('Company vault')
+    await component.findAll(`[data-identity="${VAULT}"] button`).find(b => b.text() === 'Save')!.trigger('click')
+    await vi.waitFor(() => expect(state.calls).toEqual([{ method: 'PATCH', path: `root/${VAULT}`, body: { label: 'Company vault' } }]))
+  })
+
+  it('creates an identity on the bunker picked, from those the member administers, the default first', async () => {
+    const component = await mount(inApp(IdentitiesSection), { attachTo: document.body })
+    const choice = await vi.waitFor(() => component.get('button[aria-label="Bunker to create it on"]'))
+    expect(choice.text()).toContain('Main office')
+    await choice.trigger('click')
+    await flushPromises()
+    const options = await vi.waitFor(() => {
+      const list = [...document.body.querySelectorAll('[role="listbox"]')].pop()
+      const found = [...(list?.querySelectorAll('[role="option"]') ?? [])] as HTMLElement[]
+      expect(found.length).toBeGreaterThan(0)
+      return found
+    })
+    // Archive is left out: the member only signs there.
+    expect(options.map(o => o.textContent?.trim())).toEqual(['Main office', 'Root vault'])
+    options[1]!.dispatchEvent(new Event('pointerup', { bubbles: true }))
+    await flushPromises()
+
+    await component.find('#identity-create-label').setValue('Operations')
+    await component.find('[data-testid="identity-create"]').trigger('submit')
+    await vi.waitFor(() => expect(state.calls).toEqual([{ method: 'POST', path: 'root/identities', body: { label: 'Operations' } }]))
+  })
+
+  it('shows no bunker and offers no choice with one bunker', async () => {
+    state.bunkers = []
+    const component = await mount(inApp(IdentitiesSection), { attachTo: document.body })
+    await vi.waitFor(() => expect(component.findAll('[data-identity]').length).toBe(2))
+    expect(component.find('[data-testid="identity-bunker"]').exists()).toBe(false)
+    expect(component.find('[data-testid="identity-create-bunker"]').exists()).toBe(false)
+  })
+
+  it('offers only the default bunker\'s identities on its team pages', async () => {
+    const access = await mount(inApp(IdentityAccess, { member: SAM, administrator: false }), { attachTo: document.body })
+    await vi.waitFor(() => expect(access.find('button[aria-label="Role in Brand B"]').exists()).toBe(true))
+    expect(access.find('button[aria-label="Role in Vault"]').exists()).toBe(false)
+
+    const team = await mount(inApp(Team), { attachTo: document.body })
+    await vi.waitFor(() => expect(team.find('[data-testid="team-member-identities"]').exists()).toBe(true))
+    expect(team.get('[data-testid="team-member-identities"]').text()).toContain('Brand B')
+    expect(team.get('[data-testid="team-member-identities"]').text()).not.toContain('Vault')
   })
 })

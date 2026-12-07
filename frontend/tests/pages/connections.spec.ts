@@ -5,9 +5,10 @@ import { defineComponent, h } from 'vue'
 import { createError, readBody } from 'h3'
 import { UApp } from '#components'
 import type { BunkerIdentity, Nip46Connection, Nip46Token, Role } from '#shared/types/bunker'
+import type { BunkerSummary } from '#shared/types/bunkers'
 import { signInAs } from '../helpers/session'
 import Connections from '~/pages/connections.vue'
-import { clearNuxtData } from '#imports'
+import { clearNuxtData, useState } from '#imports'
 
 // signInAs() signs in as 'a'.repeat(64).
 const me = 'a'.repeat(64)
@@ -26,10 +27,40 @@ const state = vi.hoisted(() => ({
   issueStatus: 200,
   deleted: [] as string[],
   issued: [] as unknown[],
-  identities: [] as unknown[]
+  identities: [] as unknown[],
+  bunkers: [] as unknown[],
+  root: { connections: [] as unknown[], tokens: [] as unknown[], identities: [] as unknown[] }
 }))
 
 registerEndpoint('/api/bunker/identities', () => state.identities)
+registerEndpoint('/api/bunkers', () => state.bunkers)
+// A second bunker (#151), reached at /api/bunkers/root/*.
+registerEndpoint('/api/bunkers/root/identities', () => state.root.identities)
+registerEndpoint('/api/bunkers/root/connections', () => state.root.connections)
+registerEndpoint('/api/bunkers/root/connections/tokens', {
+  method: 'GET',
+  handler: () => state.root.tokens
+})
+registerEndpoint('/api/bunkers/root/connections/tokens', {
+  method: 'POST',
+  handler: async (event) => {
+    const body = await readBody(event)
+    state.issued.push({ root: body })
+    return { id: 't8', uri: `bunker://${'7'.repeat(64)}?relay=wss%3A%2F%2Frelay.example&secret=${'f'.repeat(64)}`, for_pubkey: me, kinds: [1, 7], methods: [], connection_lifetime_hours: null, rate_per_minute: 60, rate_burst: 20, approval_kinds: [], expires_at: new Date(Date.now() + 86_400_000).toISOString(), identity_pubkey: '7'.repeat(64) }
+  }
+})
+registerEndpoint('/api/bunkers/root/connections/r1', {
+  method: 'DELETE',
+  handler: () => {
+    state.deleted.push('root/r1')
+    state.root.connections = []
+    return { success: true }
+  }
+})
+registerEndpoint('/api/bunkers/root/team', () => [
+  { id: '1', name: 'Gary', pubkey: me, npub: 'npub1me', role: 'administrator' },
+  { id: '4', name: 'Rhian', pubkey: 'f'.repeat(64), npub: 'npub1rhian', role: 'signer' }
+])
 
 registerEndpoint('/api/bunker/status', () => ({ status: 'healthy', pubkey: 'npub1test', version: '0.1.0', checks: [] }))
 registerEndpoint('/api/bunker/connections', () => {
@@ -94,7 +125,10 @@ describe('Connections page', () => {
   beforeEach(async () => {
     document.body.innerHTML = ''
     await clearNuxtData()
-    Object.assign(state, { connections: [], tokens: [], listStatus: 200, issueStatus: 200, deleted: [], issued: [], identities: [] })
+    // Set rather than cleared: a page still mounted reads it (#151).
+    useState('bunkers').value = []
+    useState('bunkers-loaded').value = false
+    Object.assign(state, { connections: [], tokens: [], listStatus: 200, issueStatus: 200, deleted: [], issued: [], identities: [], bunkers: [], root: { connections: [], tokens: [], identities: [] } })
   })
 
   it('always explains that apps sign as the bunker\'s key', async () => {
@@ -538,5 +572,74 @@ describe('Connections page', () => {
     state.listStatus = 403
     const component = await mount('signer')
     expect(component.find('[data-testid="forbidden-notice"]').exists()).toBe(true)
+  })
+
+  // Several bunkers (#151).
+
+  const bunker = (id: string, over: Partial<BunkerSummary> = {}): BunkerSummary => ({
+    id, label: id === 'main' ? 'Main' : 'Root', default: id === 'main', status: 'healthy', pubkey: null, identities: [], role: 'administrator', signedIn: true, ...over
+  })
+  const token = (over: Partial<Nip46Token> = {}): Nip46Token => ({ id: 't1', for_pubkey: me, issued_by: me, label: 'Mine', kinds: [1], methods: [], created_at: new Date().toISOString(), expires_at: new Date(Date.now() + 3_600_000).toISOString(), used_at: null, revoked_at: null, connection_lifetime_hours: null, rate_per_minute: 60, rate_burst: 20, approval_kinds: [], ...over })
+  function twoBunkers() {
+    state.bunkers = [bunker('main'), bunker('root')]
+    state.identities = [{ pubkey: 'e'.repeat(64), npub: 'npub1main', label: 'Main brand', is_primary: true, available: true, members: [me, other] }] satisfies BunkerIdentity[]
+    state.root.identities = [{ pubkey: '7'.repeat(64), npub: 'npub1root', label: 'Root brand', is_primary: true, available: true, members: [me] }] satisfies BunkerIdentity[]
+  }
+
+  it('lists every bunker\'s apps and tokens, each named with its identity and bunker', async () => {
+    twoBunkers()
+    state.connections = [connection()]
+    state.root.connections = [connection({ id: 'r1', client_name: 'Rooted', for_pubkey: 'f'.repeat(64) })]
+    state.tokens = [token()]
+    state.root.tokens = [token({ id: 't2', label: 'Root token' })]
+    const component = await mount('administrator')
+    await vi.waitFor(() => expect(component.find('[data-connection="r1"]').exists()).toBe(true))
+    expect(component.find('[data-connection="c1"] [data-testid="connection-identity"]').text()).toBe('signs as Main brand')
+    expect(component.find('[data-connection="c1"] [data-testid="connection-bunker"]').text()).toBe('on Main')
+    expect(component.find('[data-connection="r1"] [data-testid="connection-identity"]').text()).toBe('signs as Root brand')
+    expect(component.find('[data-connection="r1"] [data-testid="connection-bunker"]').text()).toBe('on Root')
+    // Named from the root bunker's team.
+    expect(component.find('[data-connection="r1"]').text()).toContain('for Rhian')
+    expect(component.find('[data-token="t2"] [data-testid="token-bunker"]').text()).toBe('on Root')
+    expect(component.find('[data-token="t1"] [data-testid="token-bunker"]').text()).toBe('on Main')
+  })
+
+  it('revokes a root bunker\'s app on the root bunker', async () => {
+    twoBunkers()
+    state.root.connections = [connection({ id: 'r1' })]
+    const component = await mount('administrator')
+    await vi.waitFor(() => expect(component.find('[data-connection="r1"]').exists()).toBe(true))
+    const revoke = () => component.find('[data-connection="r1"]').findAll('button').find(b => b.text() === 'Revoke')!
+    await revoke().trigger('click')
+    await revoke().trigger('click')
+    await vi.waitFor(() => expect(state.deleted).toEqual(['root/r1']))
+  })
+
+  it('issues a token for a root identity on the root bunker, offering each bunker\'s identities by name', async () => {
+    twoBunkers()
+    const component = await mount('administrator')
+    await flushPromises()
+    const form = component.find('[data-testid="issue-token"]')
+    await form.find('#issue-token-identity').trigger('click')
+    await flushPromises()
+    const offered = [...document.body.querySelectorAll('[role="option"]')].map(o => o.textContent?.trim())
+    expect(offered).toEqual(['Main brand (Main)', 'Root brand (Root)'])
+    ;([...document.body.querySelectorAll('[role="option"]')].find(o => o.textContent?.trim() === 'Root brand (Root)') as HTMLElement).dispatchEvent(new Event('pointerup', { bubbles: true }))
+    await flushPromises()
+    expect(form.find('[data-testid="issue-token-signs-as"]').text()).toBe('Signs as Root brand (npub1root) on Root')
+    await form.find('input[maxlength="100"]').setValue('Root app')
+    await form.trigger('submit')
+    await vi.waitFor(() => expect(state.issued).toHaveLength(1))
+    // The root bunker's primary: no identity is named, as on one bunker.
+    expect(state.issued[0]).toMatchObject({ root: { for_pubkey: me, label: 'Root app' } })
+    expect((state.issued[0] as { root: object }).root).not.toHaveProperty('identity')
+  })
+
+  it('names no bunker when the member is held by one', async () => {
+    state.bunkers = [bunker('main'), bunker('root', { role: null })]
+    state.connections = [connection()]
+    const component = await mount('administrator')
+    expect(component.find('[data-connection="c1"]').exists()).toBe(true)
+    expect(component.find('[data-testid="connection-bunker"]').exists()).toBe(false)
   })
 })

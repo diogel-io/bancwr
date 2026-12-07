@@ -93,9 +93,9 @@ pub enum MemberProofMode {
     Off,
 }
 
-/// The default while the console in this release sends no member session. The several-bunkers ADR
-/// makes `required` the default once the console starts member sessions (#151, the console's PR).
-pub const DEFAULT_MEMBER_PROOF: MemberProofMode = MemberProofMode::Off;
+/// On by default (the several-bunkers ADR, #151): the console's secret alone never claims a
+/// member. `off` is for running an older console against this bunker during an upgrade.
+pub const DEFAULT_MEMBER_PROOF: MemberProofMode = MemberProofMode::Required;
 
 /// BANCWR_MEMBER_PROOF: unset or blank is the default, otherwise `required` or `off`. Anything else
 /// stops the bunker at start, so a typo never leaves member proof off unnoticed.

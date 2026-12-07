@@ -1,5 +1,6 @@
 // GET /api/auth/session: who is signed in, with the role read from the vault now, so a removed
-// member or changed role takes effect at once. 401 not signed in; 403 not_registered with the npub
+// member or changed role takes effect at once. With several bunkers (#151), the highest role any
+// of them gives. 401 not signed in; 403 not_registered with the npub
 // for a signed-in key that is no longer (or never was) in the vault.
 import { npubEncode } from 'nostr-tools/nip19'
 import { bunkerLacksAdministrator, memberRole } from '../../utils/auth/members'

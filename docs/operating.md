@@ -556,6 +556,96 @@ covers signing a kind outside the token's kinds, and the encryption methods it w
 - Only an administrator, or a lead for their department, can turn this on. Without it, a request
   the app isn't granted is refused as before.
 
+## Running several bunkers
+
+One console can manage several bunkers (#151). Each bunker is its own process with its own data
+directory, root credential, backup passphrase and proxy secret, so whoever gets one bunker's files
+does not get another's keys. That is the answer when an identity, such as the company root, must not
+share a root credential and a process with the others ("More than one identity" keeps every
+identity in one). On one host, whoever controls the host still controls every bunker on it: run a
+bunker on another host when that matters.
+
+`compose.several-bunkers.yaml` adds a second bunker, `bunker-root`, beside `compose.yaml`. To set it
+up, in the same directory as the first:
+
+1. Give the first bunker's proxy secret a file of its own, since the console now reads each
+   bunker's secret from a file, and create the second bunker's files in `secrets-root`, never in
+   `secrets`:
+
+   ```bash
+   mkdir -m 700 secrets-root
+   (umask 077; openssl rand -hex 32 > secrets-root/bancwr_root_key)
+   (umask 077; openssl rand -base64 24 > secrets-root/bancwr_backup_key)
+   (umask 077; openssl rand -hex 32 > secrets-root/bancwr_proxy_secret)
+   (umask 077; ${EDITOR:-nano} secrets-root/bunker_nsec)
+   chmod 400 secrets-root/*
+   mkdir -p -m 700 data-root
+
+   # Rootless Podman: secrets/ already belongs to the bunker's user
+   printf '%s' "$BANCWR_PROXY_SECRET" | podman unshare sh -c 'umask 377; cat > secrets/bancwr_proxy_secret'
+   podman unshare chown -R 65532:65532 secrets secrets-root data-root
+
+   # Docker
+   printf '%s' "$BANCWR_PROXY_SECRET" | sudo sh -c 'umask 377; cat > secrets/bancwr_proxy_secret'
+   sudo chown -R 65532:65532 secrets secrets-root data-root
+   ```
+
+   Use the value of `BANCWR_PROXY_SECRET` from `.env`, which `compose.yaml` still asks for. Each bunker needs a proxy secret of its own: the console
+   refuses to start when two share one. Set `BANCWR_ROOT_ADMIN_PUBKEY` in `.env` to the second
+   bunker's first administrator, and `ROOT_NIP46_RELAYS` if it should not use the relays chosen
+   under its Config.
+
+2. Import its key, as for the first bunker, then delete the plain key as step 5 of
+   [A new installation](#a-new-installation) says:
+
+   ```bash
+   podman compose -f compose.yaml -f compose.several-bunkers.yaml run --rm --no-deps \
+     -v ./secrets-root/bunker_nsec:/run/secrets/bunker_nsec:ro,Z \
+     -e BUNKER_NSEC_FILE=/run/secrets/bunker_nsec \
+     bunker-root import-key
+   ```
+
+3. Start both, and check each:
+
+   ```bash
+   podman compose -f compose.yaml -f compose.several-bunkers.yaml up -d
+   podman exec bancwr-bunker bunker healthcheck
+   podman exec bancwr-bunker-root bunker healthcheck
+   ```
+
+From then on, every `podman compose` command names both files. The console lists the bunkers in
+`NUXT_BUNKERS`, the first the default; to add another, add a service like `bunker-root` with its
+own directories and secrets and no mounts shared with any other, an entry in `NUXT_BUNKERS`, and
+restart the console. Create identities beside each bunker's primary from the console, on the bunker
+you pick; each keeps its own relays, under Config.
+
+A member signs in once. They may sign in when at least one bunker holds them, and their pages show
+every bunker that does, each identity named with its bunker. No bunker's own keys may sign in: the
+console remembers each bunker's keys in `./sessions`, so a bunker that is down still has its keys
+refused, and only a bunker the console has never heard from stops sign-in until it answers.
+
+### Backing up each bunker
+
+Each bunker is backed up and restored on its own, with its own passphrase:
+
+```bash
+(umask 077; podman exec bancwr-bunker bunker backup > "backups/bancwr-$(date +%F).bcwr")
+(umask 077; podman exec bancwr-bunker-root bunker backup > "backups-root/bancwr-root-$(date +%F).bcwr")
+```
+
+Keep each bunker's root credential, backup passphrase and archives apart from every other
+bunker's: the point of a second bunker is lost if one place holds both sets.
+
+### Member proof
+
+Every bunker checks each member's own sign-in (`BANCWR_MEMBER_PROOF`, on by default): the console
+hands it the member's signed sign-in event, and it starts a session of its own for them, which the
+console sends with every request for that member. The proxy secret alone then claims no member, so
+a stolen secret, or a console broken into, can't act as a member who doesn't sign in. Each bunker
+session lasts 12 hours, ends when the member signs out, and a restore ends them all. `off` is for
+one case only: an older console, run apart from an upgraded bunker, until both are upgraded. Never
+set it on a bunker that holds the company root.
+
 ## More than one identity
 
 One bunker can sign as several Nostr keys (#103), such as a company account and one for each

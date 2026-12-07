@@ -6,12 +6,19 @@
 // NIP46_RELAYS, when set, decides: the list is then shown read-only. Otherwise an administrator
 // adds relays by address or from a search of known relays, removes them, and saves the whole list,
 // which the bunker applies at once. Changes are staged until saved.
+//
+// With several bunkers (#151), each keeps its own relays: the Config page shows this section once
+// per bunker the member administers, with `bunker` its id and `label` its heading.
 import type { BunkerRelays, ReplaceBunkerRelaysRequest } from '#shared/types/bunker'
 import { ADVISED_MIN_BUNKER_RELAYS, MAX_BUNKER_RELAYS } from '#shared/types/bunker'
 import { isBunkerRelayUrl } from '~/utils/relay-discovery'
 import { normalizeRelayUrl, relayKey } from '~/utils/relay-url'
 
-const { data, error, refresh } = await useFetch<BunkerRelays>('/api/bunker/relays', { key: 'bunker-relays' })
+const props = defineProps<{ bunker?: string, label?: string }>()
+const base = useBunkers().base(props.bunker)
+const { data, error, refresh } = await useFetch<BunkerRelays>(`${base}/relays`, {
+  key: base === '/api/bunker' ? 'bunker-relays' : `bunker-relays-${props.bunker}`
+})
 
 const readOnly = computed(() => data.value?.source === 'environment')
 const saved = computed(() => data.value?.relays ?? [])
@@ -116,7 +123,7 @@ async function save() {
   saveError.value = undefined
   try {
     const body: ReplaceBunkerRelaysRequest = { relays: draft.value }
-    data.value = await $fetch<BunkerRelays>('/api/bunker/relays', { method: 'PUT', body })
+    data.value = await $fetch<BunkerRelays>(`${base}/relays`, { method: 'PUT', body })
     discard()
     savedNotice.value = true
     // New relays take a moment to connect: look again shortly.
@@ -143,10 +150,11 @@ async function save() {
   <UCard
     class="max-w-2xl"
     data-testid="bunker-relays-section"
+    :data-bunker="bunker"
   >
     <template #header>
       <h2 class="font-semibold">
-        Bunker relays
+        {{ label ? `Bunker relays: ${label}` : 'Bunker relays' }}
       </h2>
       <p class="text-sm text-muted">
         The relays apps reach this bunker through over NIP-46, carried in every
