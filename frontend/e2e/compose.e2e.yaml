@@ -30,6 +30,8 @@ services:
       # Where a request held for approval points the app (#102): the console, as the browser
       # reaches it.
       - BANCWR_CONSOLE_URL=http://localhost:${E2E_PORT:-3100}
+      # Member proof (#151) is on by default, as in every deployment: each member's own sign-in
+      # starts their session on this bunker.
     extra_hosts:
       - "e2e-host:host-gateway"
     # A throwaway directory per run, removed by stack.ts afterwards: `import-key` writes the key file
@@ -42,13 +44,35 @@ services:
     # No published port: the browser reaches the bunker only through the frontend proxy, which is
     # the path under test.
 
+  # A second bunker behind the same console (#151), as compose.several-bunkers.yaml adds one: its
+  # own data, root credential, proxy secret and first administrator, and member proof on. Only
+  # several-bunkers.spec.ts registers anyone else on it, so every other spec's members see one
+  # bunker, as before.
+  bunker-root:
+    image: bancwr-backend:e2e
+    environment:
+      - BANCWR_ROOT_KEY_FILE=/run/secrets/root_root_key
+      - BANCWR_PROXY_SECRET_FILE=/run/secrets/root_proxy_secret
+      - BANCWR_ADMIN_PUBKEY=${E2E_ROOT_ADMIN_NPUB:?global-setup.ts generates E2E_ROOT_ADMIN_NPUB}
+      - BUNKER_PORT=3000
+      - RUST_LOG=info
+      - DATABASE_PATH=/data/bancwr.db
+      - BANCWR_VERSION=0.0.0-e2e
+      - NIP46_ENABLED=false
+      - BANCWR_CONSOLE_URL=http://localhost:${E2E_PORT:-3100}
+    volumes:
+      - ${E2E_ROOT_DATA_DIR:?stack.ts sets E2E_ROOT_DATA_DIR}:/data:Z
+    secrets:
+      - root_root_key
+      - root_proxy_secret
+
   frontend:
     image: bancwr-frontend:e2e
     build: ..
     environment:
-      - NUXT_API_BASE=http://bunker:3000
       - BANCWR_VERSION=0.0.0-e2e
-      - NUXT_PROXY_SECRET=${E2E_PROXY_SECRET:?global-setup.ts generates E2E_PROXY_SECRET}
+      # Both bunkers, each with its own secret file (#151); the first is the default.
+      - 'NUXT_BUNKERS=[{"id":"main","label":"Bancwr","origin":"http://bunker:3000","secretFile":"/run/secrets/main_proxy_secret"},{"id":"root","label":"Company root","origin":"http://bunker-root:3000","secretFile":"/run/secrets/root_proxy_secret"}]'
       - NUXT_SESSION_PASSWORD=${E2E_SESSION_PASSWORD:?global-setup.ts generates E2E_SESSION_PASSWORD}
       # The origin the browser uses. http is allowed here only because it is localhost.
       - NUXT_SITE_ORIGIN=http://localhost:${E2E_PORT:-3100}
@@ -66,9 +90,20 @@ services:
     ports:
       # 3100, not 3000 or 3001, so the suite can run beside `pnpm dev` and the quickstart compose.
       - "${E2E_PORT:-3100}:3000"
+    secrets:
+      - main_proxy_secret
+      - root_proxy_secret
     depends_on:
       - bunker
+      - bunker-root
 
 secrets:
   bancwr_root_key:
     file: ${E2E_ROOT_KEY_FILE:?stack.ts sets E2E_ROOT_KEY_FILE}
+  # E2E_PROXY_SECRET, which the main bunker reads from its environment, in a file for the console.
+  main_proxy_secret:
+    file: ${E2E_MAIN_PROXY_SECRET_FILE:?stack.ts sets E2E_MAIN_PROXY_SECRET_FILE}
+  root_root_key:
+    file: ${E2E_ROOT_ROOT_KEY_FILE:?stack.ts sets E2E_ROOT_ROOT_KEY_FILE}
+  root_proxy_secret:
+    file: ${E2E_ROOT_PROXY_SECRET_FILE:?stack.ts sets E2E_ROOT_PROXY_SECRET_FILE}

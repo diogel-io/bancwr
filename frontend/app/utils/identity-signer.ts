@@ -3,6 +3,8 @@
 // key; this hands it to the bunker, which signs it as the identity (`POST
 // /api/bunker/identities/:pubkey/sign`, through the proxy) for those kinds and Blossom upload
 // authorisations only, and logs it under the administrator. The key never leaves the bunker.
+// With several bunkers (#151), `base` is the API of the bunker that holds the identity
+// (`/api/bunkers/<id>`): only that bunker has its key.
 //
 // Only the template is sent: never a pubkey, id or signature. What comes back is checked to be
 // signed by the identity and valid before anyone uses it, as the member's own signer's is.
@@ -15,12 +17,16 @@ export class IdentitySignError extends Error {}
 
 type Post = (url: string, options: { method: 'POST', body: EventTemplate }) => Promise<SignedEvent>
 
-export function identitySigner(pubkey: string, post: Post = (url, options) => $fetch<SignedEvent>(url, options)): NostrSigner {
+export function identitySigner(
+  pubkey: string,
+  post: Post = (url, options) => $fetch<SignedEvent>(url, options),
+  base = '/api/bunker'
+): NostrSigner {
   const remote: NostrSigner = {
     async signEvent(template) {
       const body: EventTemplate = { kind: template.kind, created_at: template.created_at, tags: template.tags, content: template.content }
       try {
-        return await post(`/api/bunker/identities/${encodeURIComponent(pubkey)}/sign`, { method: 'POST', body })
+        return await post(`${base}/identities/${encodeURIComponent(pubkey)}/sign`, { method: 'POST', body })
       } catch (failure) {
         throw new IdentitySignError(bunkerRefusal(failure).message ?? 'The bunker did not sign the update, so nothing was saved. Try again.')
       }

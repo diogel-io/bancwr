@@ -7,25 +7,31 @@
 // cannot be shown again. The form and the result name the identity the app signs as (#137): it is
 // always one of the bunker's identities, never the member the token is for. A signer issues their
 // own (#142): always for themselves, as an identity they are granted, and with no approval kinds,
-// which stay an administrator's control; the bunker refuses anything else.
+// which stay an administrator's control; the bunker refuses anything else. With several bunkers
+// (#151) the identities are every bunker's, each named with its bunker, and the token is issued by
+// the bunker holding the one chosen, for a member of that bunker's team.
 import { renderSVG } from 'uqr'
-import { npubEncode } from 'nostr-tools/nip19'
-import { isRole } from '#shared/types/bunker'
 import type { BunkerIdentity, EncryptionMethod, IssueTokenRequest, IssueTokenResponse, TeamMember } from '#shared/types/bunker'
+import type { OnBunker } from '~/composables/useBunkers'
 import { bunkerRefusal } from '~/utils/bunker-error'
 import { ENCRYPTION_METHODS, KIND_PRESETS, LIFETIMES, RATE_LIMITS, isDecrypt, kindLabel, parseKinds } from '~/utils/connections'
 
 const props = defineProps<{
-  members: TeamMember[]
+  members: OnBunker<TeamMember>[]
   self: string
   /**
    * Whether the signed-in member administers. A signer's form has no member select or approval
    * (#142), unless they lead the department of the identity chosen (#147).
    */
   administrator?: boolean
+  /** With several bunkers (#151): whether the member administers a bunker, which can differ by bunker. */
+  administers?: (bunker: string | undefined) => boolean
+  /** With several bunkers (#151): a bunker's name, shown beside each identity. */
+  bunkerLabel?: (bunker: string | undefined) => string
   /** The bunker's identities (#103). The one the token signs as is always named (#137), and with more than one it is chosen. */
-  identities?: BunkerIdentity[]
-  issue: (request: IssueTokenRequest) => Promise<IssueTokenResponse>
+  identities?: OnBunker<BunkerIdentity>[]
+  /** Issues on the bunker named, the chosen identity's. */
+  issue: (request: IssueTokenRequest, bunker?: string) => Promise<IssueTokenResponse>
 }>()
 
 const EXPIRY = [
@@ -35,44 +41,9 @@ const EXPIRY = [
 ]
 
 const forPubkey = ref(props.self)
-/** The identity it signs as (#103): a pubkey, or PRIMARY. A select item cannot be empty. */
-const PRIMARY = 'primary'
-const identity = ref(PRIMARY)
-const choosesIdentity = computed(() => (props.identities?.length ?? 0) > 1)
-// Only the identities the chosen member may use, as the bunker decides it (`identity_allowed`): an
-// administrator every one, anyone on a bunker with only the primary that one, anyone else those
-// they are granted. The bunker refuses the rest (no_identity_access).
-// A signer's list is already only those they may use, without `members` (#142): offer it whole.
-const identityItems = computed(() => {
-  const member = props.members.find(m => m.pubkey === forPubkey.value)
-  const administrator = member?.role === 'administrator'
-  return (props.identities ?? [])
-    .filter(i => !props.administrator || administrator || !choosesIdentity.value || (i.members ?? []).includes(forPubkey.value))
-    .map(i => ({ label: i.label, value: i.is_primary ? PRIMARY : i.pubkey }))
-})
-watch(identityItems, (items) => {
-  if (!items.some(i => i.value === identity.value)) identity.value = items[0]?.value ?? PRIMARY
-}, { immediate: true })
-/** The identity chosen, once the list has loaded. */
-const chosenIdentity = computed(() => (props.identities ?? []).find(i => identity.value === PRIMARY ? i.is_primary : i.pubkey === identity.value))
-// Who manages a connection that signs as it (#147): administrators, and the leads of its department,
-// who choose the member and may require approval. The bunker checks it again.
-const manages = computed(() => props.administrator || chosenIdentity.value?.my_role === 'lead')
-
-/** "Label (npub)" for one of the bunker's keys, or its npub alone when it is not listed. */
-function describeIdentity(pubkey: string): string {
-  const known = props.identities?.find(i => i.pubkey === pubkey)
-  const npub = known?.npub ?? npubEncode(pubkey)
-  return known ? `${known.label} (${npub})` : npub
-}
-// The identity the app will sign as (#137). Undefined while the identities load, or when the
-// member may use none of them; the form then claims no key.
-const signsAs = computed(() => {
-  if (!identityItems.value.some(i => i.value === identity.value)) return undefined
-  const chosen = (props.identities ?? []).find(i => identity.value === PRIMARY ? i.is_primary : i.pubkey === identity.value)
-  return chosen && describeIdentity(chosen.pubkey)
-})
-const noIdentity = computed(() => (props.identities?.length ?? 0) > 0 && !identityItems.value.length)
+const {
+  identity, choosesIdentity, identityItems, chosenIdentity, administrator, manages, describeIdentity, signsAs, noIdentity, memberItems, identityRequest
+} = useIdentityChoice(props, forPubkey)
 const label = ref('')
 const preset = ref<number | 'custom' | 'none'>(0)
 const custom = ref('')
@@ -91,16 +62,6 @@ const error = ref<string>()
 const issued = ref<IssueTokenResponse>()
 const copied = ref(false)
 
-// Only members with a recognised role, who can all sign (#77, #143). A row stored before #24 with
-// another role grants nothing, and the bunker refuses a token for one (member_cannot_sign).
-const memberItems = computed(() => props.members
-  .filter(m => m.npub && isRole(m.role))
-  // A lead issues for the members of the department they chose (#147); an administrator for anyone.
-  .filter(m => props.administrator || (chosenIdentity.value?.members ?? []).includes(m.pubkey))
-  .map(m => ({ label: m.pubkey === props.self ? `${m.name} (you)` : m.name, value: m.pubkey })))
-watch(memberItems, (items) => {
-  if (!items.some(i => i.value === forPubkey.value)) forPubkey.value = props.self
-})
 const presetItems = computed(() => [
   ...KIND_PRESETS.map((p, i) => ({ label: `${p.label} (${p.kinds.map(kindLabel).join(', ')})`, value: i as number | 'custom' | 'none' })),
   { label: 'Choose kinds…', value: 'custom' as const },
@@ -184,8 +145,8 @@ async function submit() {
       ...rateLimitRequest(),
       ...(manages.value && approvalKinds.value.length ? { approval_kinds: approvalKinds.value } : {}),
       ...(manages.value && askUngranted.value ? { ask_ungranted: true } : {}),
-      ...(identity.value !== PRIMARY ? { identity: identity.value } : {})
-    })
+      ...identityRequest.value
+    }, chosenIdentity.value?.bunker)
     copied.value = false
   } catch (failure) {
     const refusal = bunkerRefusal(failure)

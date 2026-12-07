@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import type { BunkerIdentity, TeamMember } from '#shared/types/bunker'
-import { departmentsOf, leadOf, membersOf, roleIn } from '~/utils/departments'
+import { departmentsOf, leadOf, membersOf, onDefaultBunker, roleIn } from '~/utils/departments'
 
 // Departments (#147): an identity, its members and its leads, as the bunker lists them.
 const PAM = 'a'.repeat(64)
@@ -36,5 +36,19 @@ describe('departments', () => {
   it('lists a department\'s members, leads first, then by name', () => {
     const team = [member('Peter', PETER), member('James', JAMES), member('Pam', PAM)]
     expect(membersOf(sales, team).map(m => `${m.member.name}:${m.role}`)).toEqual(['Pam:lead', 'Peter:member'])
+  })
+})
+
+describe('onDefaultBunker (#151)', () => {
+  const items = [{ label: 'Sales', bunker: 'main' }, { label: 'Vault', bunker: 'root' }, { label: 'Untagged' }]
+
+  it('keeps every identity with one bunker', () => {
+    expect(onDefaultBunker(items, [])).toEqual(items)
+    expect(onDefaultBunker(items, [{ id: 'main', default: true }])).toEqual(items)
+  })
+
+  it('keeps only the default bunker\'s identities with several', () => {
+    const bunkers = [{ id: 'main', default: true }, { id: 'root', default: false }]
+    expect(onDefaultBunker(items, bunkers).map(i => i.label)).toEqual(['Sales', 'Untagged'])
   })
 })

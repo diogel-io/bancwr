@@ -11,6 +11,26 @@ import { sessionStorage, sessionStoreProblem } from '../../../server/utils/auth/
 const ALICE = 'a'.repeat(64)
 
 describe('SessionRegistry', () => {
+  it('keeps the session each bunker started, and ends an entry from before #151', async () => {
+    const storage = createStorage({ driver: memoryDriver() })
+    const registry = new SessionRegistry(storage)
+    const id = await registry.create(ALICE, { root: 'c'.repeat(64) })
+    expect((await registry.live(id))?.bunkers).toEqual({ root: 'c'.repeat(64) })
+
+    const old = 'e'.repeat(64)
+    await storage.setItem(sessionStoreKey(old), { pubkey: ALICE, expiresAt: Math.floor(Date.now() / 1000) + 60 })
+    expect(await registry.pubkey(old)).toBeUndefined()
+    expect(await storage.hasItem(sessionStoreKey(old))).toBe(false)
+  })
+
+  it('keeps each bunker\'s last reported keys, which the sweep leaves', async () => {
+    const registry = new SessionRegistry()
+    expect(await registry.keptBunkerKeys('root')).toBeUndefined()
+    await registry.keepBunkerKeys('root', [ALICE])
+    await registry.sweep()
+    expect(await registry.keptBunkerKeys('root')).toEqual([ALICE])
+  })
+
   it('resolves a live session to its pubkey', async () => {
     const registry = new SessionRegistry()
     const id = await registry.create(ALICE)

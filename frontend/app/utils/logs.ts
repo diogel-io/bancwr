@@ -1,5 +1,7 @@
 // The signing log's paging and export (#96). The bunker serves both to administrators:
-// GET /api/bunker/logs?limit=&before= and GET /api/bunker/logs/export?format=&from=&to=.
+// GET /api/bunker/logs?limit=&before= and GET /api/bunker/logs/export?format=&from=&to=. With several
+// bunkers (#151) each is read from one bunker's base, /api/bunkers/<id>: a cursor is a position in
+// one bunker's log, so pages are never merged across bunkers.
 import type { LogEntry, LogExportFormat, LogRetention } from '#shared/types/bunker'
 
 /** Rows per page: the 100 the Logs page always showed. */
@@ -14,12 +16,12 @@ export function nextCursor(rows: readonly LogEntry[]): string | undefined {
   return last ? `${last.timestamp}|${last.id}` : undefined
 }
 
-/** The URL of the page after `rows`. */
-export function olderLogsUrl(rows: readonly LogEntry[], limit = LOG_PAGE_SIZE): string {
+/** The URL of the page after `rows`, on the bunker at `base`. */
+export function olderLogsUrl(rows: readonly LogEntry[], limit = LOG_PAGE_SIZE, base = '/api/bunker'): string {
   const params = new URLSearchParams({ limit: String(limit) })
   const before = nextCursor(rows)
   if (before) params.set('before', before)
-  return `/api/bunker/logs?${params}`
+  return `${base}/logs?${params}`
 }
 
 /** A date as YYYY-MM-DD, in UTC, as the export's range is. */
@@ -42,9 +44,9 @@ export function exportRangeError(from: string, to: string): string | undefined {
   return undefined
 }
 
-/** The download URL for a range, both dates included (UTC). */
-export function exportUrl(format: LogExportFormat, from: string, to: string): string {
-  return `/api/bunker/logs/export?${new URLSearchParams({ format, from, to })}`
+/** The download URL for a range, both dates included (UTC), on the bunker at `base`. */
+export function exportUrl(format: LogExportFormat, from: string, to: string, base = '/api/bunker'): string {
+  return `${base}/logs/export?${new URLSearchParams({ format, from, to })}`
 }
 
 /** The policy in words, for the Config page. */
@@ -68,4 +70,12 @@ export function parseRetentionField(value: string | number | null | undefined, m
   const number = Number(text)
   if (number < min) return { error: `At least ${min.toLocaleString('en-GB')} ${unit}, or leave it empty.` }
   return { value: number }
+}
+
+/**
+ * Merges the newest logs read from several bunkers (#151), newest first, as one bunker lists its own.
+ * Compared as times, not text: bunkers may write the same instant with different offsets.
+ */
+export function newestFirst<T extends Pick<LogEntry, 'timestamp' | 'id'>>(rows: readonly T[]): T[] {
+  return [...rows].sort((a, b) => (Date.parse(b.timestamp) - Date.parse(a.timestamp)) || b.id.localeCompare(a.id))
 }

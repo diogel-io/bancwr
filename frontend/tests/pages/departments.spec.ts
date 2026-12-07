@@ -8,9 +8,10 @@ import { defineComponent, h } from 'vue'
 import { createError, readBody } from 'h3'
 import { UApp } from '#components'
 import type { BunkerIdentity, Role } from '#shared/types/bunker'
+import type { BunkerSummary } from '#shared/types/bunkers'
 import { signInAs } from '../helpers/session'
 import Departments from '~/pages/departments.vue'
-import { clearNuxtData } from '#imports'
+import { clearNuxtData, useState } from '#imports'
 
 // signInAs() signs in as 'a'.repeat(64): Pam here.
 const PAM = 'a'.repeat(64)
@@ -19,9 +20,12 @@ const JAMES = 'c'.repeat(64)
 const SALES = '7'.repeat(64)
 const SUPPORT = '6'.repeat(64)
 const ROOT = '5'.repeat(64)
+const VAULT = '4'.repeat(64)
+const PAUL = 'd'.repeat(64)
 
 const state = vi.hoisted(() => ({
   identities: [] as unknown[],
+  bunkers: [] as unknown[],
   calls: [] as { method: string, path: string, body?: unknown }[],
   refuse: undefined as string | undefined
 }))
@@ -32,6 +36,8 @@ const all = (): BunkerIdentity[] => [
   { pubkey: ROOT, npub: 'npub1root', label: 'Company root', is_primary: false, available: true, members: [], leads: [], grants_matter: true, admin_only: true }
 ]
 
+// One bunker (#151) unless a test lists several: GET /api/bunkers answers at once.
+registerEndpoint('/api/bunkers', () => state.bunkers)
 registerEndpoint('/api/bunker/status', () => ({ status: 'healthy', pubkey: 'npub1test', version: '0.1.0', checks: [] }))
 registerEndpoint('/api/bunker/identities', () => state.identities)
 registerEndpoint('/api/bunker/team', {
@@ -74,6 +80,32 @@ for (const identity of [SUPPORT, ROOT]) {
   })
 }
 
+const summary = (id: string, label: string, isDefault: boolean): BunkerSummary =>
+  ({ id, label, default: isDefault, status: 'healthy', pubkey: `npub1${id}`, identities: [], role: 'administrator', signedIn: true })
+
+// The root bunker (#151): one department, Vault, and its own team.
+registerEndpoint('/api/bunkers/root/identities', () => [
+  { pubkey: VAULT, npub: 'npub1vault', label: 'Vault', is_primary: true, available: true, members: [PAUL], leads: [], grants_matter: true }
+])
+registerEndpoint('/api/bunkers/root/team', {
+  method: 'GET',
+  handler: () => [{ id: '9', name: 'Paul', pubkey: PAUL, npub: 'npub1paul', role: 'signer' }]
+})
+registerEndpoint('/api/bunkers/root/team', {
+  method: 'POST',
+  handler: async (event) => {
+    state.calls.push({ method: 'POST', path: 'root:team', body: await readBody(event) })
+    return { success: true }
+  }
+})
+registerEndpoint(`/api/bunkers/root/identities/${VAULT}/members/${PAUL}`, {
+  method: 'PUT',
+  handler: async (event) => {
+    state.calls.push({ method: 'PUT', path: `root:${VAULT}/${PAUL}`, body: await readBody(event) })
+    return { success: true }
+  }
+})
+
 const InApp = defineComponent({ render: () => h(UApp, () => h(Departments)) })
 let mounted: { unmount: () => void }[] = []
 
@@ -108,7 +140,10 @@ describe('Departments page', () => {
   beforeEach(async () => {
     document.body.innerHTML = ''
     await clearNuxtData()
-    Object.assign(state, { identities: all(), calls: [], refuse: undefined })
+    // The bunker list is shared state: back to unread, as on a fresh page load.
+    useState('bunkers').value = []
+    useState('bunkers-loaded').value = false
+    Object.assign(state, { identities: all(), bunkers: [], calls: [], refuse: undefined })
   })
 
   it('shows an administrator every department with its members and leads, and the root apart', async () => {
@@ -183,5 +218,31 @@ describe('Departments page', () => {
     const component = await mount('administrator')
     await vi.waitFor(() => expect(component.find('[data-testid="department-mark-admin-only"]').exists()).toBe(true))
     expect(component.find('[data-testid="department-everyone"]').exists()).toBe(false)
+  })
+
+  it('names no bunker with one bunker (#151)', async () => {
+    const component = await mount('administrator')
+    await vi.waitFor(() => expect(component.findAll('[data-testid="department"]').length).toBe(2))
+    expect(component.find('[data-testid="department-bunker"]').exists()).toBe(false)
+    expect(component.find('[data-testid="admin-only-bunker"]').exists()).toBe(false)
+  })
+
+  it('lists another bunker\'s departments with its label and its team, and changes them there (#151)', async () => {
+    state.bunkers = [summary('main', 'Main office', true), summary('root', 'Root vault', false)]
+    const component = await mount('administrator')
+    await vi.waitFor(() => expect(component.find(`[data-department="${VAULT}"]`).exists()).toBe(true))
+    const vault = component.get(`[data-department="${VAULT}"]`)
+    expect(vault.get('[data-testid="department-bunker"]').text()).toBe('Root vault')
+    expect(component.get(`[data-department="${SALES}"] [data-testid="department-bunker"]`).text()).toBe('Main office')
+    // Its members are the root bunker's team, not the default's.
+    await vi.waitFor(() => expect(vault.findAll('[data-member]').map(m => m.attributes('data-member'))).toEqual([PAUL]))
+    expect(vault.text()).not.toContain('James')
+
+    await vault.get(`[data-member="${PAUL}"] [data-testid="department-appoint"]`).trigger('click')
+    await vi.waitFor(() => expect(state.calls).toContainEqual({ method: 'PUT', path: `root:${VAULT}/${PAUL}`, body: { role: 'lead' } }))
+    await vault.get('input[aria-label="Name of the new member of Vault"]').setValue('Rhys')
+    await vault.get('input[aria-label="Pubkey of the new member of Vault"]').setValue('npub1rhys')
+    await vault.get('[data-testid="department-register"]').trigger('click')
+    await vi.waitFor(() => expect(state.calls).toContainEqual({ method: 'POST', path: 'root:team', body: { name: 'Rhys', pubkey: 'npub1rhys', role: 'signer', identities: [VAULT] } }))
   })
 })

@@ -1,3 +1,5 @@
+import { configuredBunkers } from '../bunkers'
+
 // The three settings sign-in cannot run without (#11), checked when the server starts
 // (server/plugins/auth-config.ts) so a misconfigured deployment fails loudly instead of running
 // with sign-in half-working.
@@ -9,6 +11,10 @@ export interface AuthConfig {
   proxySecret: string
   /** NUXT_SITE_ORIGIN: the origin users reach Bancwr on, which sign-in events must name. */
   siteOrigin: string
+  /** NUXT_API_BASE: the one bunker's address, without NUXT_BUNKERS. */
+  apiBase?: string
+  /** NUXT_BUNKERS (#151): the bunkers, each with its own secret file. Replaces NUXT_PROXY_SECRET. */
+  bunkers?: unknown
 }
 
 const LOCAL_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]'])
@@ -19,7 +25,14 @@ export function authConfigProblems(config: Partial<AuthConfig>): string[] {
   if (!config.sessionPassword || config.sessionPassword.length < 32) {
     problems.push('NUXT_SESSION_PASSWORD must be set to 32 or more characters (openssl rand -hex 32).')
   }
-  if (!config.proxySecret || config.proxySecret.length < 32) {
+  if (config.bunkers) {
+    // NUXT_BUNKERS names each bunker's own secret file; NUXT_PROXY_SECRET is then unused (#151).
+    try {
+      configuredBunkers({ apiBase: config.apiBase ?? '', proxySecret: config.proxySecret ?? '', bunkers: config.bunkers })
+    } catch (error) {
+      problems.push(`NUXT_BUNKERS is not valid: ${error instanceof Error ? error.message : String(error)}.`)
+    }
+  } else if (!config.proxySecret || config.proxySecret.length < 32) {
     problems.push('NUXT_PROXY_SECRET must be set to 32 or more characters, the same value as the bunker\'s BANCWR_PROXY_SECRET.')
   }
 

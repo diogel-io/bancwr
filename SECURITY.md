@@ -102,9 +102,11 @@ A change to any of these needs the security review:
   `backend/src/relays_api.rs` and `backend/src/bunker_relays.rs`, the NIP-46 path and its relays
 - `frontend/server/api/auth/*` and `frontend/server/utils/auth/*`, sign-in, sessions and the
   proxy identity
-- `frontend/server/api/bunker/[...].ts`, `frontend/server/utils/bunker-service.ts`,
-  `frontend/server/utils/backend.ts` and `frontend/server/utils/download.ts`, the proxy to the bunker
-- `compose.yaml`, `.env.example`, `backend/Dockerfile` and `frontend/Dockerfile`
+- `frontend/server/api/bunker/[...].ts`, `frontend/server/api/bunkers/*`,
+  `frontend/server/utils/bunker-service.ts`, `frontend/server/utils/bunker-proxy.ts`,
+  `frontend/server/utils/bunkers.ts`, `frontend/server/utils/backend.ts` and
+  `frontend/server/utils/download.ts`, the proxy to each bunker and their secrets (#151)
+- `compose.yaml`, `compose.several-bunkers.yaml`, `.env.example`, `backend/Dockerfile` and `frontend/Dockerfile`
 - `backend/Cargo.toml`, `backend/Cargo.lock`, `frontend/package.json`, `frontend/pnpm-lock.yaml`,
   `.trivyignore` and `.github/workflows/*`
 - `SECURITY.md`, `docs/threat-model.md` and `docs/releasing.md`, which define the controls, this

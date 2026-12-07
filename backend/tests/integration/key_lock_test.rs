@@ -55,6 +55,8 @@ impl Deployment {
             .env_clear()
             .env("DATABASE_PATH", self.path("data/bancwr.db"))
             .env("BANCWR_PROXY_SECRET", SECRET)
+            // These tests sign as members with the HMAC alone; member proof has its own (#151).
+            .env("BANCWR_MEMBER_PROOF", "off")
             .env("BANCWR_ADMIN_PUBKEY", self.admin.public_key().to_hex());
         for (name, value) in env {
             command.env(name, value);

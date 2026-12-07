@@ -9,19 +9,22 @@
 import { npubEncode } from 'nostr-tools/nip19'
 import { challengeStore } from '../../utils/auth/challenges'
 import { LoginError, verifyLoginRequest } from '../../utils/auth/login-event'
-import { bunkerLacksAdministrator, bunkerPubkeys, memberRole } from '../../utils/auth/members'
+import { bunkerSessions } from '../../utils/auth/member-proof'
+import { BunkerKeysUnknown, bunkerLacksAdministrator, bunkerPubkeys, memberRole } from '../../utils/auth/members'
 import { startSession } from '../../utils/auth/session'
 
 export default defineEventHandler(async (event) => {
   const config = useRuntimeConfig(event)
 
   let pubkey: string
+  const authorization = getHeader(event, 'authorization')
+  const body = (await readRawBody(event, 'utf8')) ?? ''
   try {
     const bunker = await bunkerPubkeys(event)
     pubkey = verifyLoginRequest({
-      authorization: getHeader(event, 'authorization'),
+      authorization,
       method: event.method,
-      body: (await readRawBody(event, 'utf8')) ?? '',
+      body,
       siteOrigin: config.siteOrigin,
       bunkerPubkey: bunker.primary,
       identityPubkeys: bunker.identities,
@@ -34,11 +37,16 @@ export default defineEventHandler(async (event) => {
         ? { error: 'not_authenticated', reason: error.code }
         : { error: 'forbidden', reason: error.code }
     }
+    if (error instanceof BunkerKeysUnknown) {
+      throw createError({ statusCode: 503, statusMessage: error.message, data: { error: 'bunker_unreachable', bunker: error.bunkerId } })
+    }
     throw error
   }
 
   const npub = npubEncode(pubkey)
-  await startSession(event, pubkey)
+  // The same event and body to each member-proof bunker, which checks them itself (#151). The
+  // console's own checks passed, so the header is there.
+  await startSession(event, pubkey, await bunkerSessions(event, authorization!, body))
   const role = await memberRole(event, pubkey)
   if (!role) {
     setResponseStatus(event, 403)

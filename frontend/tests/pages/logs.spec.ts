@@ -1,9 +1,13 @@
-import { describe, it, expect, beforeEach } from 'vitest'
+import { describe, it, expect, beforeEach, vi } from 'vitest'
 import { createError } from 'h3'
 import { mountSuspended, registerEndpoint } from '@nuxt/test-utils/runtime'
 import type { LogEntry } from '#shared/types/bunker'
+import type { BunkerSummary } from '#shared/types/bunkers'
+import { defineComponent, h } from 'vue'
+import { flushPromises } from '@vue/test-utils'
+import { UApp } from '#components'
 import Logs from '../../app/pages/logs.vue'
-import { clearNuxtData } from '#imports'
+import { clearNuxtData, useState } from '#imports'
 import { LOG_PAGE_SIZE } from '../../app/utils/logs'
 
 // The real LogEntry shape from backend/src/server.rs.
@@ -11,9 +15,19 @@ const mockLogs: LogEntry[] = [
   { id: '1', event_id: 'e1', pubkey: 'npub1alice', event_kind: 1, timestamp: '2025-01-01T10:00:00Z' }
 ]
 
+// The bunkers the console manages (#151): none listed is one bunker, as before.
+let bunkers: BunkerSummary[] = []
+registerEndpoint('/api/bunkers', () => bunkers)
+registerEndpoint('/api/bunkers/root/logs', () => [
+  { id: '9', event_id: 'e9', pubkey: 'npub1rooted', event_kind: 7, timestamp: '2025-01-03T10:00:00Z' }
+] satisfies LogEntry[])
+
 describe('Logs page', () => {
   beforeEach(async () => {
     await clearNuxtData()
+    bunkers = []
+    useState('bunkers').value = []
+    useState('bunkers-loaded').value = false
   })
 
   it('renders logs page header', async () => {
@@ -90,5 +104,31 @@ describe('Logs page', () => {
     await component.find('input[data-testid="log-export-to"]').setValue('2026-06-01')
     expect(component.find('[data-testid="log-export-error"]').text()).toBe('The from date must not be after the to date.')
     expect(link().attributes('href')).toBeUndefined()
+  })
+
+  it('offers no bunker choice with one bunker (#151)', async () => {
+    registerEndpoint('/api/bunker/logs', () => mockLogs)
+    bunkers = [{ id: 'main', label: 'Main', default: true, status: 'healthy', pubkey: null, identities: [], role: 'administrator', signedIn: true }]
+    const component = await mountSuspended(Logs)
+    expect(component.find('[data-testid="log-bunker"]').exists()).toBe(false)
+  })
+
+  it('reads, pages and exports one bunker\'s log at a time, the default first, with several (#151)', async () => {
+    registerEndpoint('/api/bunker/logs', () => mockLogs)
+    const bunker = (id: string): BunkerSummary => ({ id, label: id === 'main' ? 'Main' : 'Root', default: id === 'main', status: 'healthy', pubkey: null, identities: [], role: 'administrator', signedIn: true })
+    bunkers = [bunker('main'), bunker('root')]
+    const component = await mountSuspended(defineComponent({ render: () => h(UApp, () => h(Logs)) }), { attachTo: document.body })
+    await flushPromises()
+    const link = () => component.find('[data-testid="log-export-download"]')
+    expect(component.text()).toContain('npub1alice')
+    expect(link().attributes('href')).toMatch(/^\/api\/bunker\/logs\/export\?/u)
+
+    await component.find('[data-testid="log-bunker"]').trigger('click')
+    await flushPromises()
+    ;([...document.body.querySelectorAll('[role="option"]')].find(o => o.textContent?.trim() === 'Root') as HTMLElement).dispatchEvent(new Event('pointerup', { bubbles: true }))
+    await vi.waitFor(() => expect(component.text()).toContain('npub1rooted'))
+    expect(component.text()).not.toContain('npub1alice')
+    expect(link().attributes('href')).toMatch(/^\/api\/bunkers\/root\/logs\/export\?/u)
+    component.unmount()
   })
 })

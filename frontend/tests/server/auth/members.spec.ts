@@ -20,3 +20,14 @@ describe('lacksAdministrator (#74)', () => {
     expect(lacksAdministrator({ checks: [check('signer', 'pass'), check('database', 'pass'), check('relays', 'disabled')] })).toBe(false)
   })
 })
+
+describe('higherRole (#151)', () => {
+  it('is the highest role any bunker gives', async () => {
+    const { higherRole } = await import('../../../server/utils/auth/members')
+    expect(higherRole(undefined, undefined)).toBeUndefined()
+    expect(higherRole('signer', undefined)).toBe('signer')
+    expect(higherRole(undefined, 'administrator')).toBe('administrator')
+    expect(higherRole('signer', 'administrator')).toBe('administrator')
+    expect(higherRole('administrator', 'signer')).toBe('administrator')
+  })
+})

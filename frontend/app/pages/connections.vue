@@ -4,15 +4,27 @@
 // (#77): signers see and revoke theirs, administrators all. Administrators issue tokens for admins
 // and signers; signers issue, see and revoke their own (#142), and a department lead their
 // departments' as well, for its members (#147). An app that shows its own
-// nostrconnect:// code is connected here too, under the same rules (#148).
+// nostrconnect:// code is connected here too, under the same rules (#148). With several bunkers
+// (#151) every bunker's are listed, each named with its bunker, and a token or a code goes to the
+// bunker holding the identity chosen.
 import { isForbidden } from '~/utils/access'
 
 const {
-  pubkey, isAdministrator, managesAny, connections, tokens, team, memberName, revoke, revokeToken, issue, preview, connectApp
+  pubkey, isAdministrator, administers, managesAny, severalBunkers, connections, tokens, team, memberName, revoke, revokeToken, issue, preview, connectApp
 } = useConnections()
 
 // The identities (#103): named on each row, and chosen when issuing, only once there are several.
-const { list: identities, several, label: identityLabel } = useIdentities()
+const { list: identities, several } = useIdentities()
+const { label: bunkerName } = useBunkers()
+
+/** The identity a row signs as, on its own bunker: each bunker has its own primary (#151). */
+function identityLabel(bunker: string | undefined, pubkey: string | null | undefined): string {
+  const onBunker = identities.value.filter(i => !bunker || !i.bunker || i.bunker === bunker)
+  if (!pubkey) return onBunker.find(i => i.is_primary)?.label ?? 'Primary'
+  return onBunker.find(i => i.pubkey === pubkey)?.label ?? `${pubkey.slice(0, 8)}…`
+}
+/** The bunker a row is on, named only with several (#151). */
+const bunkerLabel = (bunker: string | undefined) => severalBunkers.value ? bunkerName(bunker) : undefined
 
 const showEnded = ref(false)
 const actionError = ref<string>()
@@ -85,12 +97,13 @@ async function act(work: () => Promise<void>) {
           >
             <ConnectionsConnectionRow
               v-for="connection in shown"
-              :key="connection.id"
+              :key="`${connection.bunker ?? ''}:${connection.id}`"
               :connection="connection"
               :for-name="managesAny ? memberName(connection.for_pubkey) : undefined"
               :revoked-by-name="connection.revoked_by ? memberName(connection.revoked_by) : undefined"
-              :identity-label="several ? identityLabel(connection.identity_pubkey) : undefined"
-              @revoke="act(() => revoke(connection.id))"
+              :identity-label="several ? identityLabel(connection.bunker, connection.identity_pubkey) : undefined"
+              :bunker-label="bunkerLabel(connection.bunker)"
+              @revoke="act(() => revoke(connection.id, connection.bunker))"
             />
           </ul>
           <div
@@ -118,6 +131,8 @@ async function act(work: () => Promise<void>) {
             :members="team.data.value ?? []"
             :self="pubkey"
             :administrator="isAdministrator"
+            :administers="severalBunkers ? administers : undefined"
+            :bunker-label="severalBunkers ? bunkerName : undefined"
             :identities="identities"
             :preview="preview"
             :connect="connectApp"
@@ -137,6 +152,8 @@ async function act(work: () => Promise<void>) {
             :members="team.data.value ?? []"
             :self="pubkey"
             :administrator="isAdministrator"
+            :administers="severalBunkers ? administers : undefined"
+            :bunker-label="severalBunkers ? bunkerName : undefined"
             :issue="issue"
             :identities="identities"
           />
@@ -154,11 +171,12 @@ async function act(work: () => Promise<void>) {
           >
             <ConnectionsTokenRow
               v-for="token in unused"
-              :key="token.id"
+              :key="`${token.bunker ?? ''}:${token.id}`"
               :token="token"
               :for-name="memberName(token.for_pubkey)"
-              :identity-label="several ? identityLabel(token.identity_pubkey) : undefined"
-              @revoke="act(() => revokeToken(token.id))"
+              :identity-label="several ? identityLabel(token.bunker, token.identity_pubkey) : undefined"
+              :bunker-label="bunkerLabel(token.bunker)"
+              @revoke="act(() => revokeToken(token.id, token.bunker))"
             />
           </ul>
         </UCard>

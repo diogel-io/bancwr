@@ -5,9 +5,16 @@
 // only a label, and the response holds only the public key. The Config page is administrators'
 // only, so signers see none of this. Each identity's profile, follows and relays are edited from
 // here too (#150), on the same pages as the member's own, signed by the bunker as the identity.
+//
+// With several bunkers (#151), every bunker's identities are listed, each with its bunker's label,
+// and each change goes to the bunker that holds the identity. A new identity is created on the
+// bunker the administrator picks, from those they administer. With one bunker, none of this shows.
 import type { BunkerIdentity } from '#shared/types/bunker'
+import type { OnBunker } from '~/composables/useBunkers'
 
 const { identities, list } = useIdentities()
+const bunkers = useBunkers()
+const { several } = bunkers
 
 /** An identity's own Nostr account, edited as it (#150). */
 const EDIT_PAGES = [
@@ -20,11 +27,25 @@ const draft = ref('')
 const error = ref<string>()
 
 const newLabel = ref('')
+/** The bunkers a new identity may be created on: those the member administers, the default first. */
+const creatable = computed(() => bunkers.bunkers.value
+  .filter(b => b.role === 'administrator')
+  .sort((a, b) => Number(b.default) - Number(a.default))
+  .map(b => ({ label: b.label, value: b.id })))
+const newBunker = ref<string>()
+watch(creatable, (now) => {
+  if (!newBunker.value || !now.some(b => b.value === newBunker.value)) newBunker.value = now[0]?.value
+}, { immediate: true })
 const creating = ref(false)
 const created = ref<string>()
 
 const retiring = ref<string>()
 const retired = ref<string>()
+
+/** Where an identity's changes go: the bunker that holds it. */
+function at(identity: OnBunker<BunkerIdentity>): string {
+  return `${bunkers.base(identity.bunker)}/identities/${encodeURIComponent(identity.pubkey)}`
+}
 
 function edit(identity: BunkerIdentity) {
   editing.value = identity.pubkey
@@ -32,10 +53,10 @@ function edit(identity: BunkerIdentity) {
   error.value = undefined
 }
 
-async function save(identity: BunkerIdentity) {
+async function save(identity: OnBunker<BunkerIdentity>) {
   error.value = undefined
   try {
-    await $fetch(`/api/bunker/identities/${encodeURIComponent(identity.pubkey)}`, { method: 'PATCH', body: { label: draft.value.trim() } })
+    await $fetch(at(identity), { method: 'PATCH', body: { label: draft.value.trim() } })
     editing.value = undefined
     await identities.refresh()
   } catch {
@@ -56,7 +77,9 @@ async function create() {
   retired.value = undefined
   creating.value = true
   try {
-    const identity = await $fetch<BunkerIdentity>('/api/bunker/identities', { method: 'POST', body: { label } })
+    // With one bunker, the default's; with several, the one picked.
+    const where = several.value ? bunkers.base(newBunker.value) : '/api/bunker'
+    const identity = await $fetch<BunkerIdentity>(`${where}/identities`, { method: 'POST', body: { label } })
     newLabel.value = ''
     created.value = identity.label
     await identities.refresh()
@@ -77,11 +100,11 @@ function revokes(identity: BunkerIdentity): string {
   return `${connections} and ${tokens}`
 }
 
-async function retire(identity: BunkerIdentity) {
+async function retire(identity: OnBunker<BunkerIdentity>) {
   error.value = undefined
   created.value = undefined
   try {
-    await $fetch(`/api/bunker/identities/${encodeURIComponent(identity.pubkey)}`, { method: 'DELETE' })
+    await $fetch(at(identity), { method: 'DELETE' })
     retiring.value = undefined
     retired.value = identity.label
     await identities.refresh()
@@ -129,7 +152,7 @@ async function retire(identity: BunkerIdentity) {
     <ul class="divide-y divide-default">
       <li
         v-for="identity in list"
-        :key="identity.pubkey"
+        :key="`${identity.bunker ?? ''}:${identity.pubkey}`"
         class="flex flex-col gap-2 py-3"
         :data-identity="identity.pubkey"
       >
@@ -157,6 +180,17 @@ async function retire(identity: BunkerIdentity) {
               class="text-sm font-medium"
             >
               {{ identity.label }}
+              <UBadge
+                v-if="several"
+                color="neutral"
+                variant="outline"
+                size="sm"
+                class="ml-1"
+                icon="i-lucide-server"
+                data-testid="identity-bunker"
+              >
+                {{ bunkers.label(identity.bunker) }}
+              </UBadge>
               <UBadge
                 v-if="identity.is_primary"
                 color="neutral"
@@ -274,6 +308,14 @@ async function retire(identity: BunkerIdentity) {
         identity is gone for good. Take a backup after creating one.
       </p>
       <div class="flex gap-2">
+        <USelect
+          v-if="several"
+          v-model="newBunker"
+          :items="creatable"
+          class="w-48 shrink-0"
+          aria-label="Bunker to create it on"
+          data-testid="identity-create-bunker"
+        />
         <UInput
           id="identity-create-label"
           v-model="newLabel"
@@ -285,7 +327,7 @@ async function retire(identity: BunkerIdentity) {
           type="submit"
           size="sm"
           :loading="creating"
-          :disabled="!newLabel.trim()"
+          :disabled="!newLabel.trim() || (several && !newBunker)"
         >
           Create identity
         </UButton>

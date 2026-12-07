@@ -29,3 +29,19 @@ describe('authConfigProblems', () => {
     expect(authConfigProblems({})).toHaveLength(3)
   })
 })
+
+describe('authConfigProblems with NUXT_BUNKERS (#151)', () => {
+  it('needs no NUXT_PROXY_SECRET, and names a list that is not valid', async () => {
+    const { mkdtempSync, writeFileSync } = await import('node:fs')
+    const { tmpdir } = await import('node:os')
+    const { join } = await import('node:path')
+    const file = join(mkdtempSync(join(tmpdir(), 'config-')), 'secret')
+    writeFileSync(file, 'q'.repeat(40))
+    const bunkers = JSON.stringify([{ id: 'main', origin: 'http://bunker:3000', secretFile: file }])
+    expect(authConfigProblems({ ...good, proxySecret: '', bunkers })).toEqual([])
+
+    const [problem] = authConfigProblems({ ...good, proxySecret: '', bunkers: JSON.stringify([{ id: 'Main!', origin: 'http://a:3000', secretFile: file }]) })
+    expect(problem).toContain('NUXT_BUNKERS')
+    expect(problem).toContain('lowercase')
+  })
+})

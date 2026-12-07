@@ -11,8 +11,9 @@ export interface PostLike {
 /** Signs in as `nsec`, POSTing through `post` (which must keep the session cookie), and returns the login response. */
 export async function signInAs(nsec: string, origin: string, post: PostLike) {
   const key = decode(nsec).data as Uint8Array
-  const { challenge } = await (await post(`${origin}/api/auth/challenge`, {})).json() as { challenge: string }
-  const body = JSON.stringify({ challenge })
+  const { challenge, proofs } = await (await post(`${origin}/api/auth/challenge`, {})).json() as { challenge: string, proofs?: string[] }
+  // Each bunker's challenge rides in the same body, as the sign-in page sends it (#151).
+  const body = JSON.stringify(proofs?.length ? { challenge, proofs } : { challenge })
   const event = finalizeEvent({
     kind: 27235,
     created_at: Math.floor(Date.now() / 1000),
