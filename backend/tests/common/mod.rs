@@ -53,21 +53,28 @@ pub async fn spawn_with(enforced: bool, nip46_relays: Option<Vec<String>>) -> Te
 /// `bunker import-key --add` records it, and unlocked, as the bunker unlocks it at start. The
 /// administrator is registered before they are added, so they hold the primary's grant.
 pub async fn spawn_with_identities(enforced: bool, nip46_relays: Option<Vec<String>>, others: &[(&str, Keys)]) -> TestApp {
-    spawn_full(enforced, nip46_relays, others, true, None).await
+    spawn_full(enforced, nip46_relays, others, &[], true, None).await
+}
+
+/// As `spawn_with_identities`, also holding members' own keys (#138): each `(label, key, owner)` is
+/// recorded as `bunker import-key --add --owner` records it, and unlocked, with `owner` (the key
+/// the member signs in to the console with) registered first as a signer named after the label.
+pub async fn spawn_with_owned_identities(enforced: bool, nip46_relays: Option<Vec<String>>, others: &[(&str, Keys)], owned: &[(&str, Keys, Keys)]) -> TestApp {
+    spawn_full(enforced, nip46_relays, others, owned, true, None).await
 }
 
 /// Enforced, and requiring each member's own sign-in (#151), checked against `console_url`.
 pub async fn spawn_with_member_proof(console_url: &str, others: &[(&str, Keys)]) -> TestApp {
-    spawn_full(true, None, others, true, Some(console_url)).await
+    spawn_full(true, None, others, &[], true, Some(console_url)).await
 }
 
 /// As `spawn_with`, with no root credential file where the app looks for one (#146), so creating an
 /// identity cannot read it.
 pub async fn spawn_without_root_key(enforced: bool, nip46_relays: Option<Vec<String>>) -> TestApp {
-    spawn_full(enforced, nip46_relays, &[], false, None).await
+    spawn_full(enforced, nip46_relays, &[], &[], false, None).await
 }
 
-async fn spawn_full(enforced: bool, nip46_relays: Option<Vec<String>>, others: &[(&str, Keys)], root_key: bool, member_proof: Option<&str>) -> TestApp {
+async fn spawn_full(enforced: bool, nip46_relays: Option<Vec<String>>, others: &[(&str, Keys)], owned: &[(&str, Keys, Keys)], root_key: bool, member_proof: Option<&str>) -> TestApp {
     let root_dir = tempfile::tempdir().expect("a directory for the root credential");
     let root_key_file = root_dir.path().join("root.key");
     if root_key {
@@ -82,6 +89,13 @@ async fn spawn_full(enforced: bool, nip46_relays: Option<Vec<String>>, others: &
     for (label, keys) in others {
         db.add_identity(&keys.public_key().to_hex(), label, "bancwr-key v1 (not used by these tests)", chrono::Utc::now())
             .expect("record the identity")
+            .expect("a new identity");
+    }
+    for (label, keys, owner) in owned {
+        db.add_team_member(label, &owner.public_key().to_hex(), Role::Signer).expect("register the owner");
+        let new = bunker::db::NewIdentity { owner: Some(&owner.public_key().to_hex()), ..Default::default() };
+        db.add_identity_with(&keys.public_key().to_hex(), label, "bancwr-key v1 (not used by these tests)", None, new, chrono::Utc::now())
+            .expect("record the owned identity")
             .expect("a new identity");
     }
 
@@ -99,7 +113,12 @@ async fn spawn_full(enforced: bool, nip46_relays: Option<Vec<String>>, others: &
         nip46_window_minutes: bunker::config::DEFAULT_NIP46_WINDOW_MINUTES,
         member_proof: bunker::config::MemberProofMode::Off,
     };
-    let others: Vec<Signer> = others.iter().map(|(_, keys)| Signer::new(keys.secret_key().clone())).collect();
+    let others: Vec<Signer> = others
+        .iter()
+        .map(|(_, keys)| keys)
+        .chain(owned.iter().map(|(_, keys, _)| keys))
+        .map(|keys| Signer::new(keys.secret_key().clone()))
+        .collect();
     let mut state = AppState::with_identities(Signer::new(bunker.secret_key().clone()), others, db.clone(), config).with_root_key_file(&root_key_file);
     if let Some(console_url) = member_proof {
         state = state.with_member_proof(console_url);
@@ -265,7 +284,7 @@ pub fn reseal_with_database(archive: &[u8], passphrase: &str, database: &[u8]) -
 /// As `spawn_with_member_proof`, but serving the router of a locked bunker (#94) on the same
 /// database, so a member can still sign in to read why it is locked (#151).
 pub async fn spawn_locked_with_member_proof(console_url: &str) -> TestApp {
-    let app = spawn_full(true, None, &[], true, None).await;
+    let app = spawn_full(true, None, &[], &[], true, None).await;
     let db = std::sync::Arc::new(app.db.clone());
     let state = bunker::server::LockedState {
         reason: "locked for a test".to_string(),

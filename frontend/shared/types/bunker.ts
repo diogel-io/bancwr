@@ -281,6 +281,11 @@ export interface BunkerIdentity {
   usage?: { connections: number, tokens: number }
   /** When it was retired (#146): listed only with `?retired=true`, for administrators. */
   retired_at?: string
+  /**
+   * The member whose own key it is (#138), hex, by the key they sign in with. Only they use it:
+   * administrators see it listed with its owner and nothing else, and nobody else sees it.
+   */
+  owner?: string
 }
 
 /**

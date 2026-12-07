@@ -44,7 +44,7 @@ const connected = ref<{ name: string, signsAs?: string }>()
 
 const forPubkey = ref(props.self)
 const {
-  identity, choosesIdentity, identityItems, chosenIdentity, administrator, manages, signsAs, noIdentity, memberItems, identityRequest
+  identity, choosesIdentity, identityItems, chosenIdentity, administrator, owned, manages, signsAs, noIdentity, memberItems, identityRequest
 } = useIdentityChoice(props, forPubkey)
 /** The bunker the code shown was read on. */
 const readOn = ref<string>()
@@ -109,7 +109,9 @@ const ERRORS: Record<string, string> = {
   identity_unavailable: 'That identity is not available in this bunker yet: it loads when the bunker restarts.',
   invalid_kinds: 'Choose at least one kind the app may sign, or a method it may call.',
   invalid_lifetime: 'A connection can last 1 hour to 365 days, or until revoked.',
-  invalid_rate_limit: 'A connection can make 1 to 600 requests a minute, with a burst of 1 to 100.'
+  invalid_rate_limit: 'A connection can make 1 to 600 requests a minute, with a burst of 1 to 100.',
+  owned_identity: 'That is a member\'s own key. Only they can connect apps to it.',
+  not_your_identity: 'That is another member\'s own key. Only they can connect apps to it.'
 }
 
 function refusal(failure: unknown, fallback: string): string {
@@ -170,7 +172,7 @@ async function submit() {
   try {
     await props.connect({
       uri: code.value.trim(),
-      for_pubkey: manages.value ? forPubkey.value : props.self,
+      for_pubkey: manages.value && !owned.value ? forPubkey.value : props.self,
       kinds: chosenKinds.value,
       methods: methods.value,
       ...(lifetime.value ? { connection_lifetime_hours: lifetime.value } : {}),
@@ -323,7 +325,7 @@ function reset() {
 
       <div class="grid grid-cols-1 gap-4 md:grid-cols-2">
         <UFormField
-          v-if="manages"
+          v-if="manages && !owned"
           label="For"
           help="The member the connection is made for. Their role, identity grants and approvals apply, and the log names them."
         >
@@ -384,7 +386,7 @@ function reset() {
         <UFormField
           v-if="manages && chosenKinds.length"
           label="Needs approval"
-          help="An administrator or a lead of this department approves each of these on the Approvals page before the bunker signs it."
+          :help="owned ? 'You approve each of these on the Approvals page before the bunker signs it as your key. Nobody else sees them.' : 'An administrator or a lead of this department approves each of these on the Approvals page before the bunker signs it.'"
           data-testid="connect-app-approval"
         >
           <div class="space-y-1.5">

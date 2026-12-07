@@ -24,7 +24,8 @@ function identityKey(identity: OnBunker<BunkerIdentity>): string {
 }
 
 export function useIdentityChoice(props: IdentityChoiceProps, forPubkey: Ref<string>) {
-  const all = computed(() => props.identities ?? [])
+  // Another member's own key (#138) is never offered, administrators included: only its owner uses it.
+  const all = computed(() => (props.identities ?? []).filter(i => !i.owner || i.owner === props.self))
   /** Whether the member administers a bunker: with one, as signed in; with several, there. */
   const administersOn = (bunker: string | undefined) => props.administers ? props.administers(bunker) : !!props.administrator
   const onBunker = (bunker: string | undefined) => all.value.filter(i => i.bunker === bunker)
@@ -41,6 +42,8 @@ export function useIdentityChoice(props: IdentityChoiceProps, forPubkey: Ref<str
   // administrator's choice of member must also be on that bunker's team.
   const identityItems = computed(() => all.value
     .filter((i) => {
+      // The member's own key (#138): only for themselves.
+      if (i.owner) return forPubkey.value === props.self
       if (!administersOn(i.bunker)) return true
       const member = membersOf(i.bunker).find(m => m.pubkey === forPubkey.value)
       if (props.administers && !member) return false
@@ -57,9 +60,12 @@ export function useIdentityChoice(props: IdentityChoiceProps, forPubkey: Ref<str
   const chosenIdentity = computed(() => all.value.find(i => identityKey(i) === identity.value))
   /** Whether the member administers the chosen identity's bunker. */
   const administrator = computed(() => administersOn(chosenIdentity.value?.bunker))
+  /** Whether the identity chosen is the member's own key (#138): issued on its own route, for them alone. */
+  const owned = computed(() => !!chosenIdentity.value?.owner && chosenIdentity.value.owner === props.self)
   // Who manages a connection that signs as it (#147): administrators, and the leads of its department,
-  // who choose the member and may require approval. The bunker checks it again.
-  const manages = computed(() => administrator.value || chosenIdentity.value?.my_role === 'lead')
+  // who choose the member and may require approval; on a member's own key, its owner alone (#138), who
+  // may require approval but connects only for themselves. The bunker checks it again.
+  const manages = computed(() => owned.value || (!chosenIdentity.value?.owner && (administrator.value || chosenIdentity.value?.my_role === 'lead')))
 
   /** "Label (npub)" for one of the bunker's keys, with its bunker when there are several. */
   function describe(known: OnBunker<BunkerIdentity>): string {
@@ -83,8 +89,9 @@ export function useIdentityChoice(props: IdentityChoiceProps, forPubkey: Ref<str
   // another role grants nothing, and the bunker refuses a token for one (member_cannot_sign).
   const memberItems = computed(() => membersOf(chosenIdentity.value?.bunker)
     .filter(m => m.npub && isRole(m.role))
-    // A lead issues for the members of the department they chose (#147); an administrator for anyone.
-    .filter(m => administrator.value || (chosenIdentity.value?.members ?? []).includes(m.pubkey))
+    // A lead issues for the members of the department they chose (#147); an administrator for anyone;
+    // on their own key (#138), a member for themselves alone.
+    .filter(m => owned.value ? m.pubkey === props.self : administrator.value || (chosenIdentity.value?.members ?? []).includes(m.pubkey))
     .map(m => ({ label: m.pubkey === props.self ? `${m.name} (you)` : m.name, value: m.pubkey })))
   watch(memberItems, (items) => {
     if (!items.some(i => i.value === forPubkey.value)) forPubkey.value = props.self
@@ -93,5 +100,5 @@ export function useIdentityChoice(props: IdentityChoiceProps, forPubkey: Ref<str
   /** What to send for the identity: nothing for a primary, as the bunker signs as it by default. */
   const identityRequest = computed(() => chosenIdentity.value && !chosenIdentity.value.is_primary ? { identity: chosenIdentity.value.pubkey } : {})
 
-  return { identity, choosesIdentity, identityItems, chosenIdentity, administrator, manages, describeIdentity, signsAs, noIdentity, memberItems, identityRequest }
+  return { identity, choosesIdentity, identityItems, chosenIdentity, administrator, owned, manages, describeIdentity, signsAs, noIdentity, memberItems, identityRequest }
 }

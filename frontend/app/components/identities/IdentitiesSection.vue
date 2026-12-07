@@ -9,6 +9,10 @@
 // With several bunkers (#151), every bunker's identities are listed, each with its bunker's label,
 // and each change goes to the bunker that holds the identity. A new identity is created on the
 // bunker the administrator picks, from those they administer. With one bunker, none of this shows.
+//
+// A member's own key (#138) is listed with its owner and nothing else: no rename, no retire, no
+// profile, follows or relays. Only its owner uses it, and they remove it under My key, on Connections.
+import { npubEncode } from 'nostr-tools/nip19'
 import type { BunkerIdentity } from '#shared/types/bunker'
 import type { OnBunker } from '~/composables/useBunkers'
 
@@ -41,6 +45,15 @@ const created = ref<string>()
 
 const retiring = ref<string>()
 const retired = ref<string>()
+
+/** The member a member's own key belongs to (#138), as an npub. */
+function ownerNpub(owner: string): string {
+  try {
+    return npubEncode(owner)
+  } catch {
+    return owner
+  }
+}
 
 /** Where an identity's changes go: the bunker that holds it. */
 function at(identity: OnBunker<BunkerIdentity>): string {
@@ -201,6 +214,17 @@ async function retire(identity: OnBunker<BunkerIdentity>) {
                 Primary
               </UBadge>
               <UBadge
+                v-if="identity.owner"
+                color="info"
+                variant="subtle"
+                size="sm"
+                class="ml-1"
+                icon="i-lucide-user-round-key"
+                data-testid="identity-owned"
+              >
+                A member's own key
+              </UBadge>
+              <UBadge
                 v-if="!identity.available"
                 color="warning"
                 variant="subtle"
@@ -212,8 +236,16 @@ async function retire(identity: OnBunker<BunkerIdentity>) {
               </UBadge>
             </p>
             <code class="text-xs text-muted break-all">{{ identity.npub ?? identity.pubkey }}</code>
+            <p
+              v-if="identity.owner"
+              class="mt-1 text-xs text-muted break-all"
+              data-testid="identity-owner"
+            >
+              Only its owner, {{ ownerNpub(identity.owner) }}, uses it. Nobody else can issue tokens on it,
+              sign as it or remove it.
+            </p>
             <div
-              v-if="identity.available && editing !== identity.pubkey"
+              v-if="identity.available && !identity.owner && editing !== identity.pubkey"
               class="mt-1 flex flex-wrap gap-1"
               data-testid="identity-edit-links"
             >
@@ -233,7 +265,7 @@ async function retire(identity: OnBunker<BunkerIdentity>) {
             </div>
           </div>
           <div
-            v-if="editing !== identity.pubkey && retiring !== identity.pubkey"
+            v-if="!identity.owner && editing !== identity.pubkey && retiring !== identity.pubkey"
             class="flex shrink-0 gap-1"
           >
             <UButton

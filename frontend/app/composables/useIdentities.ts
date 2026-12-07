@@ -17,6 +17,10 @@ export function useIdentities(options: { retired?: boolean } = {}) {
   /** The identities whose departments the signed-in member leads (#147). */
   const led = computed(() => list.value.filter(i => i.my_role === 'lead'))
   const isLead = computed(() => led.value.length > 0)
+  /** The signed-in member's own keys held by a bunker (#138): only they use each. */
+  const auth = useAuth()
+  const self = computed(() => auth.state.value.status === 'signed-in' ? auth.state.value.pubkey : '')
+  const mine = computed(() => list.value.filter(i => !!i.owner && i.owner === self.value))
 
   /** Whether the signed-in member leads the department of this identity (None: the primary). */
   function leads(pubkey: string | null | undefined): boolean {
@@ -31,5 +35,5 @@ export function useIdentities(options: { retired?: boolean } = {}) {
     return identity?.label ?? `${pubkey.slice(0, 8)}…`
   }
 
-  return { identities, list, several, label, led, isLead, leads }
+  return { identities, list, several, label, led, isLead, leads, mine }
 }

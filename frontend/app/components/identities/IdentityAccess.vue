@@ -15,7 +15,8 @@ import { DEPARTMENT_ERRORS, departmentsOf, onDefaultBunker, roleIn } from '~/uti
 const props = defineProps<{ member: string, administrator: boolean }>()
 const { identities, list: everyBunkers } = useIdentities()
 const bunkers = useBunkers()
-const list = computed(() => onDefaultBunker(everyBunkers.value, bunkers.bunkers.value))
+// Members' own keys (#138) are never granted, so they have no place here.
+const list = computed(() => onDefaultBunker(everyBunkers.value, bunkers.bunkers.value).filter(identity => !identity.owner))
 // More than one identity on this bunker: departments mean something here.
 const several = computed(() => list.value.length > 1)
 const departments = computed(() => departmentsOf(list.value))

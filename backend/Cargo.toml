@@ -182,6 +182,10 @@ name = "departments_test"
 path = "tests/integration/departments_test.rs"
 
 [[test]]
+name = "owned_identity_test"
+path = "tests/integration/owned_identity_test.rs"
+
+[[test]]
 name = "member_proof_test"
 path = "tests/integration/member_proof_test.rs"
 

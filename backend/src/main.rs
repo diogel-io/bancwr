@@ -28,6 +28,10 @@ fn main() -> anyhow::Result<()> {
     if std::env::args().nth(1).as_deref() == Some("import-key") {
         std::process::exit(import_key());
     }
+    // `bunker remove-key --identity`: retires a member's own key at the command line (#138).
+    if std::env::args().nth(1).as_deref() == Some("remove-key") {
+        std::process::exit(remove_key());
+    }
     // `bunker backup` and `bunker restore` (#95): an encrypted archive on standard output, and a
     // restore from standard input. Neither needs a runtime or starts the bunker.
     if std::env::args().nth(1).as_deref() == Some("backup") {
@@ -121,11 +125,27 @@ fn restore() -> i32 {
 
 /// `--label <text>` or `--label=<text>` among the command's arguments.
 fn label_argument(args: &[String]) -> Option<String> {
-    args.iter().enumerate().find_map(|(i, arg)| match arg.strip_prefix("--label=") {
+    named_argument(args, "--label")
+}
+
+/// `<name> <value>` or `<name>=<value>` among the command's arguments.
+fn named_argument(args: &[String], name: &str) -> Option<String> {
+    let prefix = format!("{}=", name);
+    args.iter().enumerate().find_map(|(i, arg)| match arg.strip_prefix(prefix.as_str()) {
         Some(value) => Some(value.to_string()),
-        None if arg == "--label" => args.get(i + 1).cloned(),
+        None if arg == name => args.get(i + 1).cloned(),
         None => None,
     })
+}
+
+/// `--owner <npub or hex>` among the command's arguments (#138), as hex. Ok(None) when absent;
+/// Err when it is given but is not a key.
+fn owner_argument(args: &[String]) -> Result<Option<String>, ()> {
+    if !args.iter().any(|a| a == "--owner" || a.starts_with("--owner=")) {
+        return Ok(None);
+    }
+    let value = named_argument(args, "--owner").unwrap_or_default();
+    bunker::registry::canonical_pubkey(value.trim()).map(Some).map_err(|_| ())
 }
 
 /// Whether `--admin-only` is among the command's arguments (#147): the identity belongs to no
@@ -138,13 +158,23 @@ fn admin_only_argument(args: &[String]) -> bool {
 
 /// `bunker import-key --add --label <label>` (#103): encrypts BUNKER_NSEC_FILE (or BUNKER_NSEC)
 /// under BANCWR_ROOT_KEY_FILE and adds it as another identity, in the database beside the primary.
-/// With `--admin-only` (#147) it is marked administrator only. A running bunker loads it when it
+/// With `--admin-only` (#147) it is marked administrator only. With `--owner <npub or hex>` (#138)
+/// it is that member's own key, which only they may use: the owner is named by the key they sign in
+/// to the console with, and must be a member who can sign. A running bunker loads it when it
 /// restarts. Never prints the key. Returns the exit code.
 fn add_identity(args: &[String]) -> i32 {
     let db_path = database_path();
     let label = label_argument(args).map(|l| l.trim().to_string()).unwrap_or_default();
     if label.is_empty() || label.chars().count() > bunker::db::MAX_IDENTITY_LABEL_CHARS {
         eprintln!("Could not add the identity: give it a label of up to 100 characters with --label, such as --label \"Brand B\".");
+        return 1;
+    }
+    let Ok(owner) = owner_argument(args) else {
+        eprintln!("Could not add the identity: --owner must be the npub or hex key the member signs in to the console with.");
+        return 1;
+    };
+    if owner.is_some() && admin_only_argument(args) {
+        eprintln!("Could not add the identity: a member's own key (--owner) is never administrator only (--admin-only).");
         return 1;
     }
     let result = key_store::RootKey::from_env().and_then(|root| {
@@ -167,9 +197,20 @@ fn add_identity(args: &[String]) -> i32 {
     }
     let admin_only = admin_only_argument(args);
     let added = Database::new(&db_path).and_then(|db| {
-        db.add_identity_with(&public_key.to_hex(), &label, &key_file, None, bunker::db::NewIdentity { admin_only, lead: None }, chrono::Utc::now())
+        let new = bunker::db::NewIdentity { admin_only, lead: None, owner: owner.as_deref() };
+        db.add_identity_with(&public_key.to_hex(), &label, &key_file, None, new, chrono::Utc::now())
     });
     match added {
+        Ok(Ok(())) if owner.is_some() => {
+            println!("Added \"{}\", a member's own key, encrypted at rest. Only that member may use it.", label);
+            println!("Public key: {}", public_key.to_bech32().unwrap_or_default());
+            println!(
+                "Next: remove BUNKER_NSEC_FILE and BUNKER_NSEC, delete every plain copy of the key while the \
+                 member watches, and restart the bunker, which loads the key then. The member issues their \
+                 own tokens for it in the console, under My key, and signs in there with their other key."
+            );
+            0
+        }
         Ok(Ok(())) => {
             println!("Added the identity \"{}\", encrypted at rest.", label);
             if admin_only {
@@ -195,8 +236,79 @@ fn add_identity(args: &[String]) -> i32 {
             eprintln!("Could not add the identity: the member who would lead it leads no department.");
             1
         }
+        Ok(Err(bunker::db::AddIdentityRefusal::OwnerCannotSign)) => {
+            eprintln!("Could not add the identity: --owner must be a team member who can sign, an administrator or a signer.");
+            1
+        }
         Err(e) => {
             eprintln!("Could not add the identity: the database could not be updated.");
+            eprintln!("Detail: {}", e);
+            1
+        }
+    }
+}
+
+/// `bunker remove-key --identity <npub or hex>` (#138): retires a member's own key, as the console
+/// retires an identity (#146). Every connection and unused token on it is revoked, its encrypted
+/// key is destroyed, and its signing log and audit events stay, recorded as `identity_retired` with
+/// no console actor. Only a member's own key: the bunker's own identities are retired in the
+/// console. A running bunker stops signing as it once restarted; meanwhile its connections are
+/// already revoked and nobody may use it. Returns the exit code.
+fn remove_key() -> i32 {
+    let _ = dotenvy::dotenv();
+    let args: Vec<String> = std::env::args().skip(2).collect();
+    let Some(hex) = named_argument(&args, "--identity").and_then(|value| bunker::registry::canonical_pubkey(value.trim()).ok()) else {
+        eprintln!("Could not remove the key: name it with --identity <npub or hex>.");
+        return 1;
+    };
+    let db_path = database_path();
+    let db = match Database::new(&db_path) {
+        Ok(db) => db,
+        Err(e) => {
+            eprintln!("Could not remove the key: the database could not be opened.");
+            eprintln!("Detail: {}", e);
+            return 1;
+        }
+    };
+    let found = match db.find_identity(&hex) {
+        Ok(found) => found,
+        Err(e) => {
+            eprintln!("Could not remove the key: the database could not be read.");
+            eprintln!("Detail: {}", e);
+            return 1;
+        }
+    };
+    match found {
+        Some(identity) if identity.retired_at.is_some() => {
+            eprintln!("Could not remove the key: \"{}\" was removed already.", identity.label);
+            return 1;
+        }
+        Some(identity) if identity.owner_pubkey.is_none() => {
+            eprintln!(
+                "Could not remove the key: \"{}\" is one of the bunker's own identities, not a member's own key. Retire it in the console, under Identities.",
+                identity.label
+            );
+            return 1;
+        }
+        Some(_) => {}
+        None => {
+            eprintln!("Could not remove the key: no identity has that key.");
+            return 1;
+        }
+    }
+    match db.retire_identity(&hex, None, chrono::Utc::now()) {
+        Ok(bunker::db::RetireOutcome::Retired { connections, tokens }) => {
+            println!("Removed the member's own key. Its encrypted key is destroyed; its signing log stays.");
+            println!("Revoked {} connected apps and {} unused connection tokens.", connections, tokens);
+            println!("Next: restart the bunker, so it stops listening for requests to the key.");
+            0
+        }
+        Ok(_) => {
+            eprintln!("Could not remove the key: it is no longer a key that can be removed.");
+            1
+        }
+        Err(e) => {
+            eprintln!("Could not remove the key: the database could not be updated.");
             eprintln!("Detail: {}", e);
             1
         }

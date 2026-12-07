@@ -3,7 +3,7 @@ import { generateNsec, npubFromNsec } from './keys'
 import { startRelay } from './relay'
 import { startRemoteSigner } from './remote-signer'
 import { cookieJarPost, signInAs } from './sign-in'
-import { baseUrl, down, up, waitForStack } from './stack'
+import { addOwnedKey, baseUrl, down, up, waitForStack } from './stack'
 
 /**
  * Starts the e2e stack with throwaway keys and secrets (unless E2E_BASE_URL points at one already
@@ -20,6 +20,8 @@ import { baseUrl, down, up, waitForStack } from './stack'
  *   E2E_BRAND_NSEC   a second identity the bunker holds (#103), and E2E_BRAND_NPUB its npub
  *   E2E_ROOT_NSEC    the second bunker's primary (#151), and E2E_ROOT_NPUB its npub
  *   E2E_ROOT_ADMIN_NSEC  the second bunker's first administrator (#151)
+ *   E2E_OWNER_NSEC   a registered `signer` whose own key the bunker holds (#138), and E2E_OWN_NSEC
+ *                    and E2E_OWN_NPUB that key
  */
 export default async function globalSetup() {
   if (process.env.E2E_BASE_URL) {
@@ -55,6 +57,7 @@ export default async function globalSetup() {
     await waitForStack(process.env.E2E_ADMIN_NSEC)
     await startNip46()
     await registerRoleKeys()
+    await registerOwnedKey()
   } catch (error) {
     // Playwright skips global teardown when setup throws, so clean up here.
     await stopNip46()
@@ -107,6 +110,26 @@ async function registerRoleKeys() {
   })
   if (added.status !== 200) throw new Error(`Could not register the e2e signer: HTTP ${added.status}`)
   process.env.E2E_SIGNER_NSEC = nsec
+}
+
+/**
+ * A signer with a key of their own in the bunker (#138), apart from the role keys so the other
+ * specs see the bunker as before.
+ */
+async function registerOwnedKey() {
+  const jar = cookieJarPost()
+  await signInAs(process.env.E2E_ADMIN_NSEC!, baseUrl(), jar.post)
+  const owner = generateNsec()
+  const added = await jar.post(`${baseUrl()}/api/bunker/team`, {
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ name: 'e2e owner', pubkey: npubFromNsec(owner), role: 'signer' })
+  })
+  if (added.status !== 200) throw new Error(`Could not register the e2e owner: HTTP ${added.status}`)
+  const own = generateNsec()
+  await addOwnedKey(own, npubFromNsec(owner), process.env.E2E_ADMIN_NSEC!)
+  process.env.E2E_OWNER_NSEC = owner
+  process.env.E2E_OWN_NSEC = own
+  process.env.E2E_OWN_NPUB = npubFromNsec(own)
 }
 
 export async function stopNip46() {

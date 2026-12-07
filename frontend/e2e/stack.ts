@@ -135,6 +135,22 @@ export function up(): void {
   compose(['up', '--detach', '--no-build'])
 }
 
+/**
+ * A member's own key (#138), added once the owner is on the team, as an operator would: through
+ * BUNKER_NSEC with `import-key --add --owner`, then a restart so the bunker loads it.
+ */
+export async function addOwnedKey(nsec: string, ownerNpub: string, adminNsec: string): Promise<void> {
+  const primary = process.env.BUNKER_NSEC
+  process.env.BUNKER_NSEC = nsec
+  try {
+    compose(['run', '--rm', '--no-deps', '-e', 'BUNKER_NSEC', 'bunker', 'import-key', '--add', '--label', 'e2e own key', '--owner', ownerNpub])
+  } finally {
+    process.env.BUNKER_NSEC = primary
+  }
+  compose(['restart', 'bunker'])
+  await waitForStack(adminNsec)
+}
+
 /** Saves the containers' logs beside the test results, then removes the stack and its volumes. */
 export function down(): void {
   try {

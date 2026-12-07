@@ -56,9 +56,13 @@ export function useConnections() {
     await refresh()
   }
 
-  /** Issues a token on the bunker holding its identity; the response's `uri` is the only time its secret is seen. */
-  async function issue(request: IssueTokenRequest, bunker?: string): Promise<IssueTokenResponse> {
-    const issued = await $fetch<IssueTokenResponse>(`${base(bunker)}/connections/tokens`, { method: 'POST', body: request })
+  /**
+   * Issues a token on the bunker holding its identity; the response's `uri` is the only time its
+   * secret is seen. `own`: on the member's own key (#138), through the route for it alone.
+   */
+  async function issue(request: IssueTokenRequest, bunker?: string, own = false): Promise<IssueTokenResponse> {
+    const route = own ? 'own-tokens' : 'tokens'
+    const issued = await $fetch<IssueTokenResponse>(`${base(bunker)}/connections/${route}`, { method: 'POST', body: request })
     await refresh()
     return issued
   }

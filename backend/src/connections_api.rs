@@ -264,7 +264,8 @@ fn new_secret() -> String {
     SecretKey::generate().to_secret_hex()
 }
 
-/// Issue a connection token
+/// Issue a connection token. Never one that signs as a member's own key (#138): 403
+/// `owned_identity`, for anyone, administrators included.
 /// POST /api/bunker/connections/tokens
 pub async fn issue_token(
     State(state): State<AppState>,
@@ -272,6 +273,41 @@ pub async fn issue_token(
     Json(request): Json<IssueTokenRequest>,
 ) -> Result<Json<IssueTokenResponse>, ApiError> {
     let (caller_pubkey, administrator) = caller(who);
+    issue(state, caller_pubkey, administrator, request, Route::Tokens).await
+}
+
+/// Issue a connection token that signs as the caller's own key (#138, member key custody ADR):
+/// always for the caller, and only on an identity they own (403 `not_your_identity` otherwise).
+/// Kinds, methods, approval kinds, expiry, lifetime and rate limits are checked as on
+/// `POST /connections/tokens`; the owner sets approval kinds and decides what is held.
+/// POST /api/bunker/connections/own-tokens
+pub async fn issue_own_token(
+    State(state): State<AppState>,
+    who: Option<Extension<Caller>>,
+    Json(mut request): Json<IssueTokenRequest>,
+) -> Result<Json<IssueTokenResponse>, ApiError> {
+    let (caller_pubkey, administrator) = caller(who);
+    if caller_pubkey.is_empty() {
+        return Err(api_error(StatusCode::FORBIDDEN, "forbidden", "Only a signed-in member can issue a token for their own key."));
+    }
+    request.for_pubkey = Some(caller_pubkey.clone());
+    issue(state, caller_pubkey, administrator, request, Route::OwnTokens).await
+}
+
+/// The route a connection is made through (#138), which decides what it may do with a member's own
+/// key.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Route {
+    /// `POST /connections/tokens`: never a member's own key.
+    Tokens,
+    /// `POST /connections/own-tokens`: only the caller's own key, for themselves.
+    OwnTokens,
+    /// `POST /connections/nostrconnect`: any identity the member may use; a member's own key only
+    /// by its owner, for themselves.
+    NostrConnect,
+}
+
+async fn issue(state: AppState, caller_pubkey: String, administrator: bool, request: IssueTokenRequest, route: Route) -> Result<Json<IssueTokenResponse>, ApiError> {
     // The relays in force (#78): NIP46_RELAYS, or the list saved in the console. A token always
     // carries the current list.
     let enabled = state.config.read().await.nip46_enabled;
@@ -293,6 +329,7 @@ pub async fn issue_token(
         &state,
         &caller_pubkey,
         administrator,
+        route,
         GrantRequest {
             for_pubkey: request.for_pubkey.as_deref(),
             kinds: &request.kinds,
@@ -479,8 +516,9 @@ struct Grant {
 /// #103, #142, #147): an administrator for any member who can sign, as any identity that member may
 /// use; a lead, as an identity whose department they lead, for any member of it, with approval
 /// kinds and `ask_ungranted` (#163); anyone else only for themselves, only as identities they may
-/// use, and without either.
-async fn check_grant(state: &AppState, caller_pubkey: &str, administrator: bool, request: GrantRequest<'_>) -> Result<Grant, ApiError> {
+/// use, and without either. A member's own key (#138) only its owner, for themselves, with both,
+/// and never through `POST /connections/tokens`; `route` says which route asks.
+async fn check_grant(state: &AppState, caller_pubkey: &str, administrator: bool, route: Route, request: GrantRequest<'_>) -> Result<Grant, ApiError> {
     let mut kinds: Vec<u16> = Vec::new();
     for kind in request.kinds {
         let Ok(kind) = u16::try_from(*kind) else {
@@ -547,9 +585,27 @@ async fn check_grant(state: &AppState, caller_pubkey: &str, administrator: bool,
             state.keyring.identity_of(&key).await.ok_or_else(invalid)?
         }
     };
+    // A member's own key (#138): only its owner, for themselves, and never on the administrators'
+    // route. Its owner manages its connections, approval included; nobody else does.
+    let owner = state.db.identity_owner(identity.as_deref()).map_err(database_error)?;
+    match (route, owner.as_deref()) {
+        (Route::Tokens, Some(_)) => {
+            return Err(api_error(StatusCode::FORBIDDEN, "owned_identity", "That is a member's own key. Only they can issue a token for it, under My key."))
+        }
+        (Route::OwnTokens, None) => {
+            return Err(api_error(StatusCode::FORBIDDEN, "not_your_identity", "You can only issue a token here for your own key."))
+        }
+        (_, Some(owner)) if owner != caller_pubkey => {
+            return Err(api_error(StatusCode::FORBIDDEN, "not_your_identity", "That is another member's own key. Only they can connect apps to it."))
+        }
+        _ => {}
+    }
     // Who manages connections that sign as it (#147): administrators, and the leads of its
-    // department, read from the database on every request.
-    let manages = administrator || state.db.may_lead(caller_pubkey, identity.as_deref()).map_err(database_error)?;
+    // department, read from the database on every request; a member's own key, its owner alone.
+    let manages = match owner {
+        Some(_) => true,
+        None => administrator || state.db.may_lead(caller_pubkey, identity.as_deref()).map_err(database_error)?,
+    };
     // Approval (#102) is a manager's control: a signer connecting for themselves sets none (#142),
     // and may not ask for ungranted requests to be held either (#163).
     if !manages && (!approval_kinds.is_empty() || request.ask_ungranted) {
@@ -570,7 +626,10 @@ async fn check_grant(state: &AppState, caller_pubkey: &str, administrator: bool,
     if !manages && for_pubkey != caller_pubkey {
         return Err(api_error(StatusCode::FORBIDDEN, "forbidden_member", "You can only issue connections for yourself."));
     }
-    if !administrator && for_pubkey != caller_pubkey {
+    if owner.is_some() && for_pubkey != caller_pubkey {
+        return Err(api_error(StatusCode::FORBIDDEN, "forbidden_member", "A member's own key connects apps only for its owner."));
+    }
+    if !administrator && owner.is_none() && for_pubkey != caller_pubkey {
         let member_of_it = state.db.find_grant(identity.as_deref(), &for_pubkey).map_err(database_error)?.is_some_and(|grant| grant.role.is_some());
         if !member_of_it {
             return Err(api_error(StatusCode::FORBIDDEN, "not_your_department", "That member is not in this department."));
@@ -712,6 +771,7 @@ pub async fn connect_nostrconnect(
         &state,
         &caller_pubkey,
         administrator,
+        Route::NostrConnect,
         GrantRequest {
             for_pubkey: request.for_pubkey.as_deref(),
             kinds: &request.kinds,

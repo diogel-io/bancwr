@@ -45,6 +45,8 @@ const ROUTES: &[Route] = &[
     Route { method: "GET", path: "/api/bunker/connections/tokens", roles: &[A, S], service: false, lead: true },
     Route { method: "POST", path: "/api/bunker/connections/tokens", roles: &[A, S], service: false, lead: true },
     Route { method: "DELETE", path: "/api/bunker/connections/tokens/no-such-token", roles: &[A, S], service: false, lead: true },
+    // A member's own key (#138): every signer, always for themselves.
+    Route { method: "POST", path: "/api/bunker/connections/own-tokens", roles: &[A, S], service: false, lead: true },
     Route { method: "GET", path: "/api/bunker/connections", roles: &[A, S], service: false, lead: true },
     Route { method: "DELETE", path: "/api/bunker/connections/no-such-connection", roles: &[A, S], service: false, lead: true },
     Route { method: "POST", path: "/api/bunker/connections/nostrconnect/preview", roles: &[A, S], service: false, lead: true },
@@ -90,7 +92,7 @@ fn request_for(app: &common::TestApp, route: &Route, identity: &str) -> common::
             "uri": format!("nostrconnect://{}?relay=wss%3A%2F%2Frelay.example.com&secret=s", Keys::generate().public_key().to_hex()),
             "kinds": [1]
         })),
-        ("POST", "/api/bunker/connections/tokens") => {
+        ("POST", "/api/bunker/connections/tokens" | "/api/bunker/connections/own-tokens") => {
             request.json(&serde_json::json!({ "label": "x", "kinds": [1] }))
         }
         _ => request,
@@ -237,7 +239,7 @@ async fn an_administrator_reaches_every_route() {
             // The administrator's key is no identity: 404 from the handler.
             "PUT" if route.path.contains("/identities/") => StatusCode::NOT_FOUND,
             "POST" if route.path.ends_with("/sign") => StatusCode::NOT_FOUND,
-            "POST" if route.path.ends_with("/tokens") || route.path.ends_with("/nostrconnect") => StatusCode::CONFLICT,
+            "POST" if route.path.ends_with("tokens") || route.path.ends_with("/nostrconnect") => StatusCode::CONFLICT,
             "POST" if route.path == "/api/bunker/identities" => StatusCode::CREATED,
             _ => StatusCode::OK,
         };

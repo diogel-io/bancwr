@@ -20,6 +20,11 @@ describe('departments', () => {
     expect(departmentsOf([sales, root, usedOnly, support]).map(i => i.label)).toEqual(['Sales', 'Support'])
   })
 
+  it('never lists a member\'s own key as a department (#138)', () => {
+    const owned = identity('Peter', [], [], { owner: PETER })
+    expect(departmentsOf([sales, owned]).map(i => i.label)).toEqual(['Sales'])
+  })
+
   it('reads a member\'s role in a department', () => {
     expect(roleIn(sales, PAM)).toBe('lead')
     expect(roleIn(sales, PETER)).toBe('member')

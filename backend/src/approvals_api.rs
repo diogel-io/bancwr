@@ -19,6 +19,10 @@
 //! and the leads of the department whose identity the connection signs as, their own requests
 //! included. On an administrator only identity, administrators alone decide. Signers list their own
 //! requests waiting, but don't decide them.
+//!
+//! On a member's own key (#138), amendment 3 to the signing approval ADR: its owner alone lists and
+//! decides its held requests, their own apps' included. Administrators and leads neither list nor
+//! decide them, and don't see their events.
 use crate::approvals::{Held, Pending};
 use crate::connections_api::{api_error, caller, ApiError};
 use crate::nip46::{ApprovalError, ApprovalScope};
@@ -149,6 +153,18 @@ fn not_found() -> ApiError {
 pub async fn list_approvals(State(state): State<AppState>, who: Option<Extension<Caller>>) -> Result<Json<Vec<ApprovalResponse>>, ApiError> {
     let (pubkey, administrator) = caller(who);
     let mut pending = state.nip46_handler.pending_approvals(None);
+    // A member's own key (#138): its owner's alone, administrators' and leads' views included.
+    let mut owners = std::collections::HashMap::new();
+    for request in &pending {
+        if let Some(identity) = request.connection.identity_pubkey.as_deref() {
+            if !owners.contains_key(identity) {
+                let owner = state.db.identity_owner(Some(identity)).map_err(crate::connections_api::database_error)?;
+                owners.insert(identity.to_string(), owner);
+            }
+        }
+    }
+    let owner_of = |request: &Pending| request.connection.identity_pubkey.as_deref().and_then(|identity| owners.get(identity).cloned().flatten());
+    pending.retain(|request| owner_of(request).is_none_or(|owner| owner == pubkey));
     if !administrator {
         let led = state.db.led_identities(&pubkey).map_err(crate::connections_api::database_error)?;
         pending.retain(|request| {
@@ -173,6 +189,12 @@ pub async fn list_approvals(State(state): State<AppState>, who: Option<Extension
 /// leads no department is a 403 before the request is looked up. A lead is refused someone else's
 /// request outside their departments with a 404, as an unknown one is, and their own with a 403.
 fn may_decide(state: &AppState, id: Uuid, pubkey: &str, administrator: bool) -> Result<(), ApiError> {
+    // A member's own key (#138): its owner alone decides. Anyone else is told nothing waits.
+    if let Some(waiting) = state.nip46_handler.pending_approval(id) {
+        if let Some(owner) = state.db.identity_owner(waiting.connection.identity_pubkey.as_deref()).map_err(crate::connections_api::database_error)? {
+            return if !pubkey.is_empty() && owner == pubkey { Ok(()) } else { Err(not_found()) };
+        }
+    }
     if administrator {
         return Ok(());
     }

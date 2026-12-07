@@ -23,10 +23,10 @@ test('an administrator connects an app that signs as a second identity (#103)', 
   const brand = hexOf(process.env.E2E_BRAND_NPUB!)
   const signer = getPublicKey(decode(process.env.E2E_SIGNER_NSEC!).data as Uint8Array)
 
-  // Both identities are on Config.
+  // Both identities are on Config, beside a member's own key when global setup added one (#138).
   await page.goto('/config')
   const section = page.getByTestId('identities-section')
-  await expect(section.locator('[data-identity]')).toHaveCount(2)
+  await expect(section.locator('[data-identity]')).toHaveCount(process.env.E2E_OWN_NPUB ? 3 : 2)
   await expect(section.locator(`[data-identity="${brand}"]`)).toContainText('e2e brand')
 
   // The signer was added with the primary only, so Brand cannot be issued for them yet.

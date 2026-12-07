@@ -921,11 +921,16 @@ fn parse_optional_time(value: Option<String>) -> rusqlite::Result<Option<DateTim
 /// lead steps down keeps its grants, and nobody taken out of the primary's department regains it.
 const GRANTS_MATTER_KEY: &str = "grants_matter";
 
+/// A condition on `identities`: one of the bunker's own beside the primary, not a member's own key
+/// (#138). Only these make grants matter.
+const SHARED_IDENTITY: &str = "is_primary = 0 AND owner_pubkey IS NULL";
+
 /// Whether grants decide who may use the primary (#103, #147): once the bunker holds an identity
-/// beside the primary, once a department has had a lead (`GRANTS_MATTER_KEY`), or while the
-/// primary is administrator only. Until then everyone who may sign may use the primary, so a
-/// single-identity bunker behaves as before departments.
-const GRANTS_MATTER: &str = "(EXISTS(SELECT 1 FROM identities WHERE is_primary = 0)
+/// of its own beside the primary (a member's own key, #138, does not count), once a department has
+/// had a lead (`GRANTS_MATTER_KEY`), or while the primary is administrator only. Until then
+/// everyone who may sign may use the primary, so a single-identity bunker behaves as before
+/// departments.
+const GRANTS_MATTER: &str = "(EXISTS(SELECT 1 FROM identities WHERE is_primary = 0 AND owner_pubkey IS NULL)
        OR EXISTS(SELECT 1 FROM identity_access WHERE role = 'lead')
        OR EXISTS(SELECT 1 FROM config WHERE key = 'grants_matter')
        OR EXISTS(SELECT 1 FROM identities WHERE is_primary = 1 AND admin_only = 1))";
@@ -936,15 +941,19 @@ const GRANT_COUNTS: &str = "a.role IN ('member', 'lead')
        AND NOT EXISTS(SELECT 1 FROM identities i WHERE i.admin_only = 1
                       AND CASE WHEN a.identity_pubkey = '' THEN i.is_primary = 1 ELSE i.pubkey = a.identity_pubkey END)";
 
-/// A condition on `nip46_connections c`: its member may use its identity (#103, #147).
-/// Administrators may use every identity; until grants matter (`GRANTS_MATTER`) everyone may;
-/// otherwise the member needs a grant that counts (`GRANT_COUNTS`). Matches `may_use_identity`,
-/// and both change together.
+/// A condition on `nip46_connections c`: its member may use its identity (#103, #147, #138).
+/// A member's own key only its owner may use, while it is not retired: no grant applies, and
+/// administrators have no exception. Of the bunker's own identities, administrators may use every
+/// one; until grants matter (`GRANTS_MATTER`) everyone may; otherwise the member needs a grant that
+/// counts (`GRANT_COUNTS`). Matches `may_use_identity`, and both change together.
 fn identity_allowed() -> String {
     format!(
-        "(EXISTS(SELECT 1 FROM team_members ma WHERE ma.pubkey = c.for_pubkey AND ma.role = 'administrator')
-       OR NOT {}
-       OR EXISTS(SELECT 1 FROM identity_access a WHERE a.member_pubkey = c.for_pubkey AND a.identity_pubkey = COALESCE(c.identity_pubkey, '') AND {}))",
+        "(CASE WHEN EXISTS(SELECT 1 FROM identities io WHERE io.pubkey = COALESCE(c.identity_pubkey, '') AND io.owner_pubkey IS NOT NULL)
+       THEN EXISTS(SELECT 1 FROM identities io WHERE io.pubkey = COALESCE(c.identity_pubkey, '') AND io.owner_pubkey = c.for_pubkey AND io.retired_at IS NULL)
+       ELSE (EXISTS(SELECT 1 FROM team_members ma WHERE ma.pubkey = c.for_pubkey AND ma.role = 'administrator')
+         OR NOT {}
+         OR EXISTS(SELECT 1 FROM identity_access a WHERE a.member_pubkey = c.for_pubkey AND a.identity_pubkey = COALESCE(c.identity_pubkey, '') AND {}))
+       END)",
         GRANTS_MATTER, GRANT_COUNTS
     )
 }
@@ -954,13 +963,16 @@ fn access_key(identity: Option<&str>) -> &str {
     identity.unwrap_or("")
 }
 
-/// Whether `member` may use `identity` (#103, #147), as `identity_allowed` decides it.
+/// Whether `member` may use `identity` (#103, #147, #138), as `identity_allowed` decides it.
 fn may_use_identity(conn: &Connection, member: &str, identity: Option<&str>) -> rusqlite::Result<bool> {
     conn.query_row(
         &format!(
-            "SELECT EXISTS(SELECT 1 FROM team_members WHERE pubkey = ?1 AND role = 'administrator')
-                 OR NOT {}
-                 OR EXISTS(SELECT 1 FROM identity_access a WHERE a.member_pubkey = ?1 AND a.identity_pubkey = ?2 AND {})",
+            "SELECT CASE WHEN EXISTS(SELECT 1 FROM identities WHERE pubkey = ?2 AND owner_pubkey IS NOT NULL)
+                 THEN EXISTS(SELECT 1 FROM identities WHERE pubkey = ?2 AND owner_pubkey = ?1 AND retired_at IS NULL)
+                 ELSE (EXISTS(SELECT 1 FROM team_members WHERE pubkey = ?1 AND role = 'administrator')
+                   OR NOT {}
+                   OR EXISTS(SELECT 1 FROM identity_access a WHERE a.member_pubkey = ?1 AND a.identity_pubkey = ?2 AND {}))
+                 END",
             GRANTS_MATTER, GRANT_COUNTS
         ),
         params![member, access_key(identity)],
@@ -2058,6 +2070,9 @@ pub struct Identity {
     /// Belongs to no department (#147): only administrators use it, and it refuses grants. The
     /// company root is one.
     pub admin_only: bool,
+    /// The member whose own key it is (#138), by the key they sign in to the console with, hex.
+    /// None for the bunker's own identities. Only its owner may use an owned identity.
+    pub owner_pubkey: Option<String>,
 }
 
 impl Identity {
@@ -2086,6 +2101,8 @@ pub enum AddIdentityRefusal {
     /// The lead who would lead it is no longer a member who may sign, or leads no department now
     /// (#147), read in the same transaction.
     NotALead,
+    /// The member named as its owner (#138) is not a member who can sign.
+    OwnerCannotSign,
 }
 
 /// What `add_team_member_with` did (#147).
@@ -2127,6 +2144,9 @@ pub struct NewIdentity<'a> {
     /// The lead who created it, granted `lead` on it in the same transaction, so it starts a
     /// department they lead.
     pub lead: Option<&'a str>,
+    /// The member whose own key it is (#138), hex: `bunker import-key --add --owner`. Only they
+    /// may use it. It is never administrator only and has no lead.
+    pub owner: Option<&'a str>,
 }
 
 /// What `grant_identity` did (#147).
@@ -2189,11 +2209,12 @@ fn identity_from_row(row: &rusqlite::Row) -> rusqlite::Result<Identity> {
         added_at: parse_time(&row.get::<_, String>(3)?)?,
         retired_at: parse_optional_time(row.get(4)?)?,
         admin_only: row.get::<_, i64>(5)? != 0,
+        owner_pubkey: row.get(6)?,
     })
 }
 
 /// The columns `identity_from_row` reads.
-const IDENTITY_COLUMNS: &str = "pubkey, label, is_primary, added_at, retired_at, admin_only";
+const IDENTITY_COLUMNS: &str = "pubkey, label, is_primary, added_at, retired_at, admin_only, owner_pubkey";
 
 /// What `retire_identity` did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2287,17 +2308,33 @@ impl Database {
         if member {
             return Ok(Err(AddIdentityRefusal::IsAMember));
         }
+        if let Some(owner) = new.owner {
+            anyhow::ensure!(!new.admin_only && new.lead.is_none(), "a member's own key is never administrator only and has no lead");
+            let can_sign: bool =
+                tx.query_row(&format!("SELECT EXISTS(SELECT 1 FROM team_members m WHERE m.pubkey = ?1 {})", MEMBER_CAN_SIGN), params![owner], |row| row.get(0))?;
+            if !can_sign {
+                return Ok(Err(AddIdentityRefusal::OwnerCannotSign));
+            }
+        }
         if let Some(lead) = new.lead {
             if !leads_any(&tx, lead)? {
                 return Ok(Err(AddIdentityRefusal::NotALead));
             }
         }
-        grant_primary_before_grants_matter(&tx, now)?;
+        // A member's own key (#138) changes nothing for anyone but its owner, so grants don't start
+        // to matter with it.
+        if new.owner.is_none() {
+            grant_primary_before_grants_matter(&tx, now)?;
+        }
         tx.execute(
-            "INSERT INTO identities (pubkey, label, key_file, is_primary, added_at, admin_only) VALUES (?1, ?2, ?3, 0, ?4, ?5)",
-            params![pubkey, label, key_file, db_time(now), new.admin_only as i64],
+            "INSERT INTO identities (pubkey, label, key_file, is_primary, added_at, admin_only, owner_pubkey) VALUES (?1, ?2, ?3, 0, ?4, ?5, ?6)",
+            params![pubkey, label, key_file, db_time(now), new.admin_only as i64, new.owner],
         )?;
-        audit::record(&tx, &Audit { actor, identity: Some(pubkey), detail: Some(format!("label={}", label)), ..Audit::new(action::IDENTITY_ADDED) }, now)?;
+        let detail = match new.owner {
+            Some(_) => format!("label={};owned=true", label),
+            None => format!("label={}", label),
+        };
+        audit::record(&tx, &Audit { actor, member: new.owner, identity: Some(pubkey), detail: Some(detail), ..Audit::new(action::IDENTITY_ADDED) }, now)?;
         if new.admin_only {
             audit::record(&tx, &Audit { actor, identity: Some(pubkey), detail: Some("admin_only=true".to_string()), ..Audit::new(action::IDENTITY_ADMIN_ONLY_CHANGED) }, now)?;
         } else if let Some(lead) = new.lead {
@@ -2369,10 +2406,22 @@ impl Database {
         Ok(UpdateIdentityOutcome::Updated)
     }
 
-    /// Whether this bunker has an identity beside the primary.
+    /// Whether this bunker has an identity of its own beside the primary. Members' own keys (#138)
+    /// do not count.
     pub fn has_several_identities(&self) -> anyhow::Result<bool> {
         let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("Lock error: {}", e))?;
-        Ok(conn.query_row("SELECT EXISTS(SELECT 1 FROM identities WHERE is_primary = 0)", [], |row| row.get(0))?)
+        Ok(conn.query_row(&format!("SELECT EXISTS(SELECT 1 FROM identities WHERE {})", SHARED_IDENTITY), [], |row| row.get(0))?)
+    }
+
+    /// The member whose own key `identity` is (#138), hex. None for the primary and the bunker's
+    /// own identities, retired or not.
+    pub fn identity_owner(&self, identity: Option<&str>) -> anyhow::Result<Option<String>> {
+        let Some(identity) = identity else { return Ok(None) };
+        let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("Lock error: {}", e))?;
+        Ok(conn
+            .query_row("SELECT owner_pubkey FROM identities WHERE pubkey = ?1", params![identity], |row| row.get::<_, Option<String>>(0))
+            .optional()?
+            .flatten())
     }
 
     /// Whether grants decide who may use the primary (#103, #147): an identity beside it, a lead,
@@ -2640,12 +2689,15 @@ impl Database {
         let (connections, tokens) = revoke_all_for_identity(&tx, pubkey, IDENTITY_RETIRED_REASON, now)?;
         tx.execute("DELETE FROM identity_access WHERE identity_pubkey = ?1", params![pubkey])?;
         tx.execute("UPDATE identities SET key_file = NULL, retired_at = ?2 WHERE pubkey = ?1", params![pubkey, db_time(now)])?;
+        // A member's own key (#138) names its owner, and says it was theirs.
+        let owned = if identity.owner_pubkey.is_some() { ";owned=true" } else { "" };
         audit::record(
             &tx,
             &Audit {
                 actor,
+                member: identity.owner_pubkey.as_deref(),
                 identity: Some(pubkey),
-                detail: Some(format!("label={} connections_revoked={} tokens_revoked={}", identity.label, connections, tokens)),
+                detail: Some(format!("label={} connections_revoked={} tokens_revoked={}{}", identity.label, connections, tokens, owned)),
                 ..Audit::new(action::IDENTITY_RETIRED)
             },
             now,

@@ -334,6 +334,14 @@ pub async fn add_team_member(
         for key in keys {
             let parsed = PublicKey::parse(key.trim()).map_err(|_| (StatusCode::BAD_REQUEST, "Invalid identity".to_string()))?;
             let identity = state.keyring.identity_of(&parsed).await.ok_or((StatusCode::BAD_REQUEST, "Invalid identity".to_string()))?;
+            // A member's own key (#138) is never granted to anyone.
+            let owner = state.db.identity_owner(identity.as_deref()).map_err(|e| {
+                error!("Failed to look up identities: {}", e);
+                (StatusCode::INTERNAL_SERVER_ERROR, "Database error".to_string())
+            })?;
+            if owner.is_some() {
+                return Err(TeamError::json(StatusCode::BAD_REQUEST, "owned_identity", "That is a member's own key, which nobody else can be granted."));
+            }
             named.push(identity);
         }
     }
@@ -529,6 +537,8 @@ pub fn create_router(state: AppState) -> Router {
         // issue for any such member, list and revoke all; signers only their own (#142).
         .route("/api/bunker/connections/tokens", post(crate::connections_api::issue_token).get(crate::connections_api::list_tokens))
         .route("/api/bunker/connections/tokens/:id", delete(crate::connections_api::revoke_token))
+        // A token that signs as the caller's own key (#138): for themselves, on a key they own.
+        .route("/api/bunker/connections/own-tokens", post(crate::connections_api::issue_own_token))
         .route("/api/bunker/connections", get(crate::connections_api::list_connections))
         // Connecting an app from its own nostrconnect:// code (#148): the same people, under the
         // same rules, as issuing a token.

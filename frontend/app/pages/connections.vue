@@ -14,7 +14,7 @@ const {
 } = useConnections()
 
 // The identities (#103): named on each row, and chosen when issuing, only once there are several.
-const { list: identities, several } = useIdentities()
+const { list: identities, several, mine } = useIdentities()
 const { label: bunkerName } = useBunkers()
 
 /** The identity a row signs as, on its own bunker: each bunker has its own primary (#151). */
@@ -63,10 +63,13 @@ async function act(work: () => Promise<void>) {
           color="neutral"
           variant="subtle"
           icon="i-lucide-info"
-          title="These apps sign as this bunker's key, not your own."
+          :title="mine.length ? 'These apps sign as one of this bunker\'s keys, or as your own key under My key.' : 'These apps sign as this bunker\'s key, not your own.'"
           description="Each was authorised for you, by you or an administrator, and can sign only the kinds listed."
           data-testid="connections-explainer"
         />
+
+        <!-- The member's own key, held by the bunker (#138): only they use it. -->
+        <IdentitiesOwnKeySection />
 
         <UAlert
           v-if="actionError"

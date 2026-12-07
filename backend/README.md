@@ -118,6 +118,7 @@ its group:
 | `POST /api/bunker/auth/logout` (#151) | own session | own session | |
 | `GET`, `PUT /api/bunker/relays` | yes | | |
 | `POST`, `GET /api/bunker/connections/tokens`; `DELETE /api/bunker/connections/tokens/:id` | all | own, and a lead's department's | |
+| `POST /api/bunker/connections/own-tokens` (#138) | on their own key | on their own key | |
 | `GET /api/bunker/connections` | all | own, and a lead's department's | |
 | `DELETE /api/bunker/connections/:id` | any | own, and a lead's department's | |
 | `POST /api/bunker/connections/nostrconnect/preview`, `POST /api/bunker/connections/nostrconnect` | for any member | for themselves; a lead for their department's members | |
@@ -143,6 +144,14 @@ held request with 404, as if it did not exist, and a registration outside their 
 anything but a signer, with `403 {"error":"not_your_department"}`. Only administrators appoint or
 remove a lead, mark an identity administrator only, remove members from the bunker, change roles,
 or read logs, metrics, relays and configuration.
+
+**A member's own key (#138).** An identity with an `owner` is that member's alone, whatever the
+table says for administrators and leads. Only its owner issues on it, through
+`POST /api/bunker/connections/own-tokens` or a `nostrconnect://` code for themselves, lists and
+decides its held requests, and retires it with `DELETE /api/bunker/identities/:pubkey`. Anyone
+else gets `403 {"error":"owned_identity"}` on the identity routes and from
+`POST /api/bunker/connections/tokens`, `403 {"error":"not_your_identity"}` on another member's
+key, and 404 for its held requests. Nobody renames it, grants it or signs with it from the console.
 
 `BANCWR_PROXY_SECRET` is required: the bunker does not start without it (#11). It may instead be
 read from the file `BANCWR_PROXY_SECRET_FILE` names, trimmed, at least 32 characters; setting both
@@ -613,6 +622,21 @@ Supported methods: `connect`, `get_public_key` (hex), `sign_event`, `ping`, `swi
 change), `logout`, and the encryption methods below. Tokens, connections and the token just issued
 list `kinds` and `methods` separately.
 
+### Connecting an app as your own key (#138)
+A member whose own key the bunker holds (see "More than one identity") issues tokens for it here:
+
+```bash
+POST /api/bunker/connections/own-tokens
+{ "identity": "<hex or npub of their own key>", "label": "Damus on my phone", "kinds": [1, 7], "approval_kinds": [1] }
+```
+
+The body is the same as for `/connections/tokens`, but the token is always for the caller, who
+must own `identity`: any other key, or none, is `403 {"error":"not_your_identity"}`. The owner
+may set `approval_kinds` and `ask_ungranted`, and decides those requests alone; nobody else sees
+them. The administrators' `/connections/tokens` refuses an owned key with
+`403 {"error":"owned_identity"}`, for everyone, the owner included. If the owner is removed from
+the bunker or can no longer sign, their apps on the key stop signing at the next request.
+
 ### Connecting an app from its nostrconnect:// code (#148)
 Some apps never ask for a `bunker://` string: they show their own `nostrconnect://` code, usually as
 a QR code, and wait for a signer to answer it. A member pastes that code under **Connect an app** on
@@ -909,9 +933,20 @@ lead" applies only to identities they hold a `lead` grant on, checked on every r
 - **Never a member's key.** No identity's key can be registered as a member, be
   `BANCWR_ADMIN_PUBKEY`, or sign in. `GET /api/bunker/status` lists every identity's key as
   `identities`, which sign-in reads.
+- **A member's own key** (#138, member key custody ADR): `bunker import-key --add --label "Alex"
+  --owner <npub or hex>` adds a key a member already has as an identity owned by that member
+  (`owner_pubkey`). The owner must be a member who can sign, under a different key, and
+  `--admin-only` can't be combined with it. Only the owner may use it: no grants apply, and
+  administrators and leads have no access. It doesn't count towards "several identities", so a
+  single-key bunker keeps working as before. `GET /api/bunker/identities` returns it, with
+  `owner`, to its owner with its usage and to administrators without; signers who aren't the
+  owner don't see it. `bunker remove-key --identity <npub or hex>` retires it from the host, with
+  no console actor, and refuses any identity that isn't owned. The bunker's operator can always
+  read it, as they can every identity's key.
 - **Logs and exports.** The signing log and the logs API name the identity that signed
   (`identity_pubkey`); the export appends an `identity_pubkey` column, last, so the earlier columns
-  keep their places. Identity audit events name it too.
+  keep their places. Identity audit events name it too, and for an owned key name its owner as
+  `member_pubkey`, with `owned=true` in `detail`.
 - **Not yet:** retiring or replacing the primary, exporting a key, loading an identity imported
   with `import-key --add` without a restart, and a separate root credential per identity. Every
   identity uses the bunker's relays for NIP-46. Leads reading their department's signing log is an

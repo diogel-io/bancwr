@@ -231,7 +231,8 @@ pub enum Access {
     /// Administrators and signers, not the service identity: routes that scope what they return
     /// to the caller (#53's connection list, #142's connection tokens, #77's own recent signatures),
     /// and the department routes (#147), whose handlers allow administrators and the leads of the
-    /// department a request names, read from the database on every request.
+    /// department a request names, read from the database on every request. A member's own key
+    /// (#138) is here too: `own-tokens` issues only for the caller on a key they own.
     Signer,
     /// The service identity only: starting a member's bunker session from their own sign-in
     /// (#151, `member_proof_api`), which the console asks for before the member has one.
