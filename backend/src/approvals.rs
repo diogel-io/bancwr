@@ -15,12 +15,15 @@
 //!
 //! A request is held once (#155). A copy that arrives while it waits, with the same request id,
 //! method and params on the same connection, is that request: it adds nothing and gets no second
-//! answer. A request that reuses a waiting request's id with anything else is refused.
+//! answer. A request that reuses a waiting request's id with anything else is refused. While a
+//! request is out of the queue for a decision, its id stays reserved (`Deciding`), so a copy
+//! arriving then is still that request.
 use crate::db::Nip46Connection;
 use chrono::{DateTime, Duration, Utc};
 use nostr::hashes::{sha256, Hash};
 use nostr::prelude::*;
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 use uuid::Uuid;
 
@@ -190,10 +193,49 @@ pub struct Waiting {
     pub same: bool,
 }
 
-/// The requests waiting, by id.
+/// The requests waiting, by id, and those out of the queue while they are decided.
 #[derive(Debug, Default)]
 pub struct ApprovalQueue {
-    pending: Mutex<HashMap<Uuid, Pending>>,
+    inner: Mutex<Inner>,
+    next_token: AtomicU64,
+}
+
+#[derive(Debug, Default)]
+struct Inner {
+    pending: HashMap<Uuid, Pending>,
+    /// Requests taken for a decision, by id (#155): what tells a copy of one from another request,
+    /// and the token of the `Deciding` that reserved it. Never the content.
+    deciding: HashMap<Uuid, Reserved>,
+}
+
+#[derive(Debug)]
+struct Reserved {
+    token: u64,
+    connection_id: String,
+    client_pubkey: PublicKey,
+    request_id: String,
+    request_digest: String,
+}
+
+/// Keeps the request id of a request taken for a decision reserved until it is dropped (#155), so
+/// a copy that arrives while it is decided is not held as a new request. Putting the request back
+/// (`ApprovalQueue::restore`) ends the reservation too.
+#[must_use = "the request id stays reserved only while this is kept"]
+#[derive(Debug)]
+pub struct Deciding<'a> {
+    queue: &'a ApprovalQueue,
+    id: Uuid,
+    token: u64,
+}
+
+impl Drop for Deciding<'_> {
+    fn drop(&mut self) {
+        let mut inner = self.queue.lock();
+        // Only its own reservation: the request may have been put back and taken again since.
+        if inner.deciding.get(&self.id).is_some_and(|r| r.token == self.token) {
+            inner.deciding.remove(&self.id);
+        }
+    }
 }
 
 impl ApprovalQueue {
@@ -201,18 +243,36 @@ impl ApprovalQueue {
         Self::default()
     }
 
-    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<Uuid, Pending>> {
-        self.pending.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    fn lock(&self) -> std::sync::MutexGuard<'_, Inner> {
+        self.inner.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// Removes `id` from the queue and reserves its request id, under the lock already held.
+    fn reserve(&self, inner: &mut Inner, id: Uuid) -> Option<(Pending, Deciding<'_>)> {
+        let pending = inner.pending.remove(&id)?;
+        let token = self.next_token.fetch_add(1, Ordering::Relaxed);
+        inner.deciding.insert(
+            id,
+            Reserved {
+                token,
+                connection_id: pending.connection.id.clone(),
+                client_pubkey: pending.client_pubkey,
+                request_id: pending.request_id.clone(),
+                request_digest: pending.request_digest.clone(),
+            },
+        );
+        Some((pending, Deciding { queue: self, id, token }))
     }
 
     /// Parks `pending`, unless a request with its request id already waits on its connection
     /// (#155), or its connection or the bunker already has as many waiting as allowed. The check and
     /// the insert are one step, so two copies arriving together are not both held.
     pub fn hold(&self, pending: Pending) -> Result<(), HoldRefused> {
-        let mut queue = self.lock();
-        if let Some(waiting) = find_waiting(&queue, &pending.connection.id, &pending.client_pubkey, &pending.request_id, &pending.request_digest) {
+        let mut inner = self.lock();
+        if let Some(waiting) = find_waiting(&inner, &pending.connection.id, &pending.client_pubkey, &pending.request_id, &pending.request_digest) {
             return Err(HoldRefused::Waiting { pending_id: waiting.pending_id, same: waiting.same });
         }
+        let queue = &mut inner.pending;
         if queue.len() >= MAX_PENDING {
             return Err(HoldRefused::Bunker);
         }
@@ -223,11 +283,13 @@ impl ApprovalQueue {
         Ok(())
     }
 
-    /// Returns `pending`, taken for a decision that could not be recorded, so it still waits. A copy
-    /// held under its request id meanwhile (#155), while it was out of the queue, doesn't stop it:
-    /// it was waiting first. Only the bounds do.
+    /// Returns `pending`, taken for a decision that could not be recorded, so it still waits, and
+    /// ends the reservation of its request id. Its id was reserved while it was out (#155), so no
+    /// copy was held meanwhile. Only the bounds can refuse it.
     pub fn restore(&self, pending: Pending) -> Result<(), HoldRefused> {
-        let mut queue = self.lock();
+        let mut inner = self.lock();
+        inner.deciding.remove(&pending.id);
+        let queue = &mut inner.pending;
         if queue.len() >= MAX_PENDING {
             return Err(HoldRefused::Bunker);
         }
@@ -240,43 +302,54 @@ impl ApprovalQueue {
 
     /// The request waiting on `connection_id` from `client_pubkey` under `request_id`, if any, and
     /// whether `request_digest` is its digest (#155).
+    /// A request out of the queue for a decision counts as waiting.
     pub fn waiting(&self, connection_id: &str, client_pubkey: &PublicKey, request_id: &str, request_digest: &str) -> Option<Waiting> {
         find_waiting(&self.lock(), connection_id, client_pubkey, request_id, request_digest)
     }
 
     /// A copy of one waiting request.
     pub fn get(&self, id: Uuid) -> Option<Pending> {
-        self.lock().get(&id).cloned()
+        self.lock().pending.get(&id).cloned()
     }
 
     /// Removes and returns one waiting request: whoever takes it decides it, so it is decided once.
-    pub fn take(&self, id: Uuid) -> Option<Pending> {
-        self.lock().remove(&id)
+    /// Its request id stays reserved while the `Deciding` is kept (#155).
+    pub fn take(&self, id: Uuid) -> Option<(Pending, Deciding<'_>)> {
+        let mut inner = self.lock();
+        self.reserve(&mut inner, id)
+    }
+
+    /// Removes one waiting request without deciding it, such as one whose hold could not be
+    /// recorded. Its request id is free at once.
+    pub fn remove(&self, id: Uuid) -> Option<Pending> {
+        self.lock().pending.remove(&id)
     }
 
     /// Every request waiting, oldest first, or only those for `for_pubkey`.
     pub fn list(&self, for_pubkey: Option<&str>) -> Vec<Pending> {
-        let mut pending: Vec<Pending> = self.lock().values().filter(|p| for_pubkey.is_none_or(|key| p.connection.for_pubkey == key)).cloned().collect();
+        let mut pending: Vec<Pending> = self.lock().pending.values().filter(|p| for_pubkey.is_none_or(|key| p.connection.for_pubkey == key)).cloned().collect();
         pending.sort_by(|a, b| a.requested_at.cmp(&b.requested_at).then(a.id.cmp(&b.id)));
         pending
     }
 
     /// Removes and returns every request that has reached its expiry at `now`.
-    pub fn take_expired(&self, now: DateTime<Utc>) -> Vec<Pending> {
+    pub fn take_expired(&self, now: DateTime<Utc>) -> Vec<(Pending, Deciding<'_>)> {
         self.take_where(|p| p.expires_at <= now)
     }
 
-    /// Removes and returns every request for which `ended` is true.
-    pub fn take_where(&self, ended: impl Fn(&Pending) -> bool) -> Vec<Pending> {
-        let mut queue = self.lock();
-        let ids: Vec<Uuid> = queue.values().filter(|p| ended(p)).map(|p| p.id).collect();
-        let mut taken: Vec<Pending> = ids.iter().filter_map(|id| queue.remove(id)).collect();
-        taken.sort_by(|a, b| a.requested_at.cmp(&b.requested_at));
+    /// Removes and returns every request for which `ended` is true, oldest first, each with its
+    /// request id reserved while its `Deciding` is kept.
+    pub fn take_where(&self, ended: impl Fn(&Pending) -> bool) -> Vec<(Pending, Deciding<'_>)> {
+        let mut inner = self.lock();
+        let ids: Vec<Uuid> = inner.pending.values().filter(|p| ended(p)).map(|p| p.id).collect();
+        let mut taken: Vec<(Pending, Deciding<'_>)> = ids.into_iter().filter_map(|id| self.reserve(&mut inner, id)).collect();
+        taken.sort_by(|a, b| a.0.requested_at.cmp(&b.0.requested_at));
         taken
     }
 
+    /// How many requests wait, not counting those being decided.
     pub fn len(&self) -> usize {
-        self.lock().len()
+        self.lock().pending.len()
     }
 
     pub fn is_empty(&self) -> bool {
@@ -284,11 +357,19 @@ impl ApprovalQueue {
     }
 }
 
-fn find_waiting(queue: &HashMap<Uuid, Pending>, connection_id: &str, client_pubkey: &PublicKey, request_id: &str, request_digest: &str) -> Option<Waiting> {
-    queue
+fn find_waiting(inner: &Inner, connection_id: &str, client_pubkey: &PublicKey, request_id: &str, request_digest: &str) -> Option<Waiting> {
+    let waiting = inner
+        .pending
         .values()
         .find(|p| p.connection.id == connection_id && p.client_pubkey == *client_pubkey && p.request_id == request_id)
-        .map(|p| Waiting { pending_id: p.id, same: p.request_digest == request_digest })
+        .map(|p| Waiting { pending_id: p.id, same: p.request_digest == request_digest });
+    waiting.or_else(|| {
+        inner
+            .deciding
+            .iter()
+            .find(|(_, r)| r.connection_id == connection_id && r.client_pubkey == *client_pubkey && r.request_id == request_id)
+            .map(|(id, r)| Waiting { pending_id: *id, same: r.request_digest == request_digest })
+    })
 }
 
 /// A decision's note: trimmed, on one line, at most `MAX_NOTE_CHARS`. None when empty.

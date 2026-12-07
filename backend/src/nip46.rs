@@ -383,7 +383,9 @@ impl Nip46Handler {
 
     /// Handles a request that arrived encrypted with NIP-44, and returns what to answer now: for a
     /// request held for approval (#102), its auth challenge (whether or not the relay would send
-    /// one). For tests, and callers that never hold; the relay client uses `handle`.
+    /// one). A copy of a request already held (#155) needs no answer: it returns an auth challenge
+    /// with an empty address as a marker, which is never to be sent. For tests, and callers that
+    /// never hold; the relay client uses `handle`.
     pub async fn handle_request(&self, request: Nip46Request, client_pubkey: PublicKey) -> Nip46Response {
         let id = request.id.clone();
         match self.handle(request, client_pubkey, Scheme::Nip44).await {
@@ -649,7 +651,7 @@ impl Nip46Handler {
         }
         if let Err(e) = self.db.record_approval(action::APPROVAL_REQUESTED, connection, None, detail, now) {
             warn!("Failed to record a request for approval from {}, so it is refused: {}", connection.client_pubkey, e);
-            self.approvals.take(pending_id);
+            self.approvals.remove(pending_id);
             return Nip46Outcome::Reply(Nip46Response::err(request.id, "Internal error"));
         }
         info!(
@@ -724,7 +726,9 @@ impl Nip46Handler {
         if scope == ApprovalScope::Always && !waiting.grantable() {
             return Err(ApprovalError::NotGrantable);
         }
-        let pending = self.approvals.take(id).ok_or(ApprovalError::NotFound)?;
+        // Its request id stays reserved until this returns (#155): a copy arriving meanwhile is this
+        // request, not a new one.
+        let (pending, _deciding) = self.approvals.take(id).ok_or(ApprovalError::NotFound)?;
         let now = Utc::now();
         let note = approvals::clean_note(note);
 
@@ -773,7 +777,7 @@ impl Nip46Handler {
         let mut settled = Vec::new();
         if scope == ApprovalScope::Always {
             let others = self.approvals.take_where(|p| p.id != id && p.ungranted && p.connection.id == connection.id && p.permission() == permission);
-            for other in others {
+            for (other, _deciding) in others {
                 if let Some(reply) = self.settle_by_grant(other, actor, now).await {
                     settled.push(reply);
                 }
@@ -846,7 +850,7 @@ impl Nip46Handler {
     /// Rejects the waiting request `id` (#102), recorded as `approval_rejected` by `actor`. Returns
     /// the app's answer, to send, or None when no such request is waiting.
     pub fn reject(&self, id: Uuid, actor: Option<&str>, note: Option<&str>) -> Result<LaterReply, ApprovalError> {
-        let pending = self.approvals.take(id).ok_or(ApprovalError::NotFound)?;
+        let (pending, _deciding) = self.approvals.take(id).ok_or(ApprovalError::NotFound)?;
         let now = Utc::now();
         let note = approvals::clean_note(note);
         let mut detail = pending.audit_detail();
@@ -869,7 +873,7 @@ impl Nip46Handler {
     pub fn sweep_approvals(&self, now: chrono::DateTime<Utc>) -> Vec<LaterReply> {
         let timeout = self.approval_settings().timeout;
         let mut replies = Vec::new();
-        for pending in self.approvals.take_expired(now) {
+        for (pending, _deciding) in self.approvals.take_expired(now) {
             let detail = format!("{};timeout_seconds={}", pending.audit_detail(), timeout.num_seconds());
             if let Err(e) = self.db.record_approval(action::APPROVAL_EXPIRED, &pending.connection, None, detail, now) {
                 warn!("Failed to record that approval {} timed out: {}", pending.id, e);
@@ -888,7 +892,7 @@ impl Nip46Handler {
                 Err(e) => warn!("Failed to check the connection of approval {}: {}", pending.id, e),
             }
         }
-        for pending in self.approvals.take_where(|p| ended.contains(&p.id)) {
+        for (pending, _deciding) in self.approvals.take_where(|p| ended.contains(&p.id)) {
             replies.push(self.cancel(pending, now));
         }
         replies

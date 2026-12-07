@@ -106,7 +106,7 @@ fn takes_only_the_requests_that_have_expired() {
     let (due_id, waiting_id) = (due.id, waiting.id);
     queue.hold(due).unwrap();
     queue.hold(waiting).unwrap();
-    assert_eq!(queue.take_expired(Utc::now()).iter().map(|p| p.id).collect::<Vec<_>>(), vec![due_id]);
+    assert_eq!(queue.take_expired(Utc::now()).iter().map(|(p, _)| p.id).collect::<Vec<_>>(), vec![due_id]);
     assert_eq!(queue.list(None).iter().map(|p| p.id).collect::<Vec<_>>(), vec![waiting_id]);
 }
 
@@ -155,23 +155,49 @@ fn a_request_is_held_once_under_its_request_id_on_its_connection() {
     assert_eq!(queue.get(first.id).map(|p| p.expires_at), Some(first.expires_at), "the waiting request is unchanged");
 
     // Once it is decided, its request id is free again.
-    queue.take(first.id);
+    drop(queue.take(first.id));
     assert!(queue.hold(resend(&first)).is_ok());
 }
 
 #[test]
-fn a_request_taken_for_a_decision_is_restored_even_if_a_copy_was_held_meanwhile() {
+fn a_request_being_decided_keeps_its_request_id() {
     let queue = ApprovalQueue::new();
     let first = pending(&connection("c1", "m1"), Duration::zero(), Duration::minutes(30));
     queue.hold(first.clone()).unwrap();
-    let taken = queue.take(first.id).unwrap();
-    // While it is out for a decision, a copy arrives and is held.
-    let copy = resend(&first);
-    queue.hold(copy.clone()).unwrap();
-    // The decision could not be recorded: the original goes back, and still waits.
+    let (taken, deciding) = queue.take(first.id).unwrap();
+    assert!(queue.is_empty(), "not listed while it is decided");
+
+    // While it is out for a decision, a copy is that request, and another request is refused.
+    let found = queue.waiting("c1", &first.client_pubkey, &first.request_id, &first.request_digest).unwrap();
+    assert_eq!((found.pending_id, found.same), (first.id, true));
+    assert_eq!(queue.hold(resend(&first)), Err(HoldRefused::Waiting { pending_id: first.id, same: true }));
+    let other = Pending { request_digest: "other".to_string(), ..resend(&first) };
+    assert_eq!(queue.hold(other), Err(HoldRefused::Waiting { pending_id: first.id, same: false }));
+
+    // Once it is decided, its request id is free.
+    drop((taken, deciding));
+    assert!(queue.waiting("c1", &first.client_pubkey, &first.request_id, &first.request_digest).is_none());
+    assert!(queue.hold(resend(&first)).is_ok());
+}
+
+#[test]
+fn a_request_put_back_waits_alone_and_an_old_reservation_does_not_free_a_new_one() {
+    let queue = ApprovalQueue::new();
+    let first = pending(&connection("c1", "m1"), Duration::zero(), Duration::minutes(30));
+    queue.hold(first.clone()).unwrap();
+    let (taken, old) = queue.take(first.id).unwrap();
+    // The decision could not be recorded: it goes back, and is the only request under its id.
     assert!(queue.restore(taken).is_ok());
-    assert!(queue.get(first.id).is_some());
-    assert!(queue.get(copy.id).is_some());
+    assert_eq!(queue.len(), 1);
+    assert_eq!(queue.hold(resend(&first)), Err(HoldRefused::Waiting { pending_id: first.id, same: true }));
+
+    // Taken again by another decision before the first one's reservation ends: ending the first
+    // leaves the second in force.
+    let (_again, current) = queue.take(first.id).unwrap();
+    drop(old);
+    assert!(queue.waiting("c1", &first.client_pubkey, &first.request_id, &first.request_digest).is_some());
+    drop(current);
+    assert!(queue.waiting("c1", &first.client_pubkey, &first.request_id, &first.request_digest).is_none());
 }
 
 #[test]
