@@ -217,7 +217,9 @@ counts refusals. An administrator can choose a tighter or looser limit when issu
 Some kinds can need approval before the bunker signs them (#102): a bot or a member drafts a note,
 and it waits under **Approvals**, with a preview, until an administrator, or a lead of the
 department it signs for (#147), approves or rejects it. The app is told either way, and every step is in the audit log. A request
-nobody decides times out after 30 minutes by default, and nothing is signed. See "Approval before
+nobody decides times out after 30 minutes by default, and nothing is signed. The preview shows
+hidden and direction-changing characters as markers such as `[U+202E]`, with a warning, so the text
+you approve reads as it will be signed (#156). See "Approval before
 signing" in [`backend/README.md`](backend/README.md#approval-before-signing-102).
 
 Apps reach the bunker through its relays, which every `bunker://` string carries. After the first
