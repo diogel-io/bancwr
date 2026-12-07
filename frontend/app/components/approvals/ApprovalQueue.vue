@@ -10,11 +10,19 @@
 // or an encryption call, shown as its method, the other party and the payload, and approved by
 // naming its digest. Those can be approved once, approved always (the kind or method is added to
 // that app's connection, never for a login), or rejected. A decrypt's result is never shown here.
+//
+// What the approver reads is what would be signed (#156): hidden and direction-changing characters in
+// the content, an encrypt's text, the tags and the app's and member's names are shown as markers,
+// with a warning; a kind 27235 login shows the site and path it is for; a `p` tag shows its npub; a
+// date more than a day from when the bunker received the request is flagged; and long text is cut
+// until the approver asks to see it all. None of it changes what is signed.
 import { npubEncode } from 'nostr-tools/nip19'
 import type { ApprovalScope, ApproveRequest, EncryptionMethod, PendingApproval } from '#shared/types/bunker'
 import { isForbidden } from '~/utils/access'
 import { bunkerRefusal } from '~/utils/bunker-error'
 import { isDecrypt, kindLabel, methodLabel, relativeTime } from '~/utils/connections'
+import { countHidden } from '~/utils/hidden-characters'
+import { clockSkew, describeSkew, httpAuthTarget, preview, pTagNpub, type HttpAuthTarget } from '~/utils/approval-preview'
 
 const props = defineProps<{ focus?: string }>()
 
@@ -123,6 +131,42 @@ function who(request: PendingApproval): string {
   return request.member_name ?? `${request.member_pubkey.slice(0, 8)}…`
 }
 
+/** The text to read, before decrypting: an encrypt's plaintext, or a request to sign's content. */
+function readable(request: PendingApproval): string {
+  const method = cryptoMethod(request)
+  if (method) return isDecrypt(method) ? '' : request.payload ?? ''
+  return request.content ?? ''
+}
+
+/** Hidden or direction-changing characters anywhere the approver reads, the whole text included. */
+function hiddenCount(request: PendingApproval): number {
+  return countHidden(readable(request))
+    + (request.tags ?? []).reduce((sum, tag) => sum + countHidden(JSON.stringify(tag)), 0)
+    + countHidden(request.client_name)
+    + countHidden(request.member_name)
+}
+
+/** Requests whose long text the approver has asked to see in full. */
+const expanded = ref<Record<string, boolean>>({})
+
+function shown(request: PendingApproval, text: string): { shown: string, cut: number } {
+  return expanded.value[request.id] ? { shown: text, cut: 0 } : preview(text)
+}
+
+/** What a kind 27235 request to sign would log in to, or null for any other request. */
+function loginTarget(request: PendingApproval): HttpAuthTarget | null {
+  return request.kind === 27235 && !cryptoMethod(request) ? httpAuthTarget(request.tags) : null
+}
+
+function problem(request: PendingApproval): string {
+  const found = loginTarget(request)
+  return found && 'problem' in found ? found.problem : ''
+}
+
+function target(request: PendingApproval): Exclude<HttpAuthTarget, { problem: string }> {
+  return loginTarget(request) as Exclude<HttpAuthTarget, { problem: string }>
+}
+
 function exact(iso: string): string {
   return new Date(iso).toLocaleString()
 }
@@ -202,7 +246,7 @@ function exact(iso: string): string {
           </p>
         </div>
         <p class="text-sm text-muted">
-          From {{ request.client_name ?? 'an unnamed app' }} (unverified), connected for {{ who(request) }}
+          From <ApprovalsApprovalText :text="request.client_name ?? 'an unnamed app'" /> (unverified), connected for <ApprovalsApprovalText :text="who(request)" />
         </p>
       </template>
 
@@ -214,6 +258,15 @@ function exact(iso: string): string {
         >
           This app isn't allowed to {{ cryptoMethod(request) ? 'call' : 'sign' }} {{ grantName(request) }}. It asked anyway, so the request waits here instead of being refused.
         </p>
+        <UAlert
+          v-if="hiddenCount(request) > 0"
+          color="warning"
+          variant="subtle"
+          icon="i-lucide-eye-off"
+          :title="hiddenCount(request) === 1 ? 'This request contains 1 hidden character.' : `This request contains ${hiddenCount(request)} hidden characters.`"
+          description="Each is shown below as a marker, such as [U+202E]. These characters change how text looks, or hide text, without showing themselves. The bunker would sign them as sent. Don't approve unless you know why they are there."
+          data-testid="approval-hidden-warning"
+        />
         <template v-if="cryptoMethod(request)">
           <p
             class="text-xs text-muted break-all"
@@ -234,15 +287,64 @@ function exact(iso: string): string {
             The text to encrypt.
           </p>
           <pre
+            v-if="isDecrypt(cryptoMethod(request)!)"
             class="whitespace-pre-wrap break-words rounded bg-elevated p-3 text-sm font-sans"
             data-testid="approval-payload"
           >{{ request.payload }}</pre>
+          <pre
+            v-else
+            class="whitespace-pre-wrap break-words rounded bg-elevated p-3 text-sm font-sans"
+            data-testid="approval-payload"
+          ><ApprovalsApprovalText :text="shown(request, readable(request)).shown" /></pre>
         </template>
         <pre
           v-else
           class="whitespace-pre-wrap break-words rounded bg-elevated p-3 text-sm font-sans"
           data-testid="approval-content"
-        >{{ request.content }}</pre>
+        ><ApprovalsApprovalText :text="shown(request, readable(request)).shown" /></pre>
+        <p
+          v-if="shown(request, readable(request)).cut > 0"
+          class="flex flex-wrap items-center gap-2 text-xs text-muted"
+          data-testid="approval-cut"
+        >
+          {{ shown(request, readable(request)).cut }} more characters not shown.
+          <UButton
+            size="xs"
+            color="neutral"
+            variant="outline"
+            data-testid="approval-show-all"
+            @click="expanded[request.id] = true"
+          >
+            Show all
+          </UButton>
+        </p>
+        <div
+          v-if="loginTarget(request)"
+          class="space-y-1 rounded border border-default p-3 text-sm"
+          data-testid="approval-http-auth"
+        >
+          <p
+            v-if="'problem' in loginTarget(request)!"
+            class="text-warning"
+          >
+            This is a login to a website (HTTP auth). {{ problem(request) }}
+          </p>
+          <template v-else>
+            <p>This is a login to a website (HTTP auth):</p>
+            <p
+              class="font-mono text-xs break-all"
+              data-testid="approval-http-auth-target"
+            >
+              <ApprovalsApprovalText :text="target(request).method ?? '(no method)'" />{{ ' ' }}<span class="font-semibold"><ApprovalsApprovalText :text="target(request).origin" /></span><ApprovalsApprovalText :text="target(request).path" />
+            </p>
+            <p
+              v-if="target(request).payload"
+              class="text-xs text-muted break-all"
+            >
+              Request body SHA-256: <ApprovalsApprovalText :text="target(request).payload!" />
+            </p>
+          </template>
+        </div>
         <div
           v-if="request.tags?.length"
           class="text-xs"
@@ -251,17 +353,36 @@ function exact(iso: string): string {
           <p class="mb-1 text-muted">
             Tags
           </p>
-          <code
+          <div
             v-for="(tag, i) in request.tags"
             :key="i"
-            class="mb-1 block break-all rounded bg-elevated px-1.5 py-0.5"
-          >{{ JSON.stringify(tag) }}</code>
+            class="mb-1"
+          >
+            <code class="block break-all rounded bg-elevated px-1.5 py-0.5"><ApprovalsApprovalText :text="JSON.stringify(tag)" /></code>
+            <p
+              v-if="pTagNpub(tag)"
+              class="mt-0.5 break-all text-muted"
+              data-testid="approval-tag-npub"
+            >
+              {{ pTagNpub(tag) }}
+            </p>
+          </div>
         </div>
         <p
           v-if="request.created_at !== null && request.event_id"
           class="text-xs text-muted break-all"
         >
-          Dated {{ new Date(request.created_at * 1000).toLocaleString() }} · event id
+          Dated {{ new Date(request.created_at * 1000).toLocaleString() }}
+          <UBadge
+            v-if="clockSkew(request.created_at, request.requested_at) !== null"
+            color="warning"
+            variant="subtle"
+            size="sm"
+            data-testid="approval-clock-skew"
+          >
+            {{ describeSkew(clockSkew(request.created_at, request.requested_at)!) }} it was received
+          </UBadge>
+          · event id
           <code data-testid="approval-event-id">{{ request.event_id }}</code>
         </p>
 

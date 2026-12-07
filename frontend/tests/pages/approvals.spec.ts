@@ -11,6 +11,7 @@ import type { PendingApproval, Role } from '#shared/types/bunker'
 import { signInAs } from '../helpers/session'
 import Approvals from '~/pages/approvals/index.vue'
 import { clearNuxtData } from '#imports'
+import { npubEncode } from 'nostr-tools/nip19'
 
 const me = 'a'.repeat(64)
 
@@ -212,5 +213,85 @@ describe('Approvals page', () => {
     expect(component.find('[data-testid="approvals-explainer"]').text()).toContain('an administrator or a lead of its department')
     await component.find('[data-approval="p1"] [data-testid="approval-approve"]').trigger('click')
     await vi.waitFor(() => expect(state.decisions).toEqual([{ path: 'approve', body: { event_id: 'e'.repeat(64) } }]))
+  })
+
+  // What the approver reads is what would be signed (#156).
+
+  it('shows hidden and direction-changing characters as markers, with a warning, and approves the event id shown', async () => {
+    state.pending = [waiting({ content: 'Pay to invoice‮fdp.exe​ now', tags: [['t', 'launch⁦']], client_name: 'Sched‮uler' })]
+    const component = await mount('administrator')
+    const card = component.find('[data-approval="p1"]')
+    expect(card.find('[data-testid="approval-hidden-warning"]').text()).toContain('This request contains 4 hidden characters.')
+    const content = card.find('[data-testid="approval-content"]')
+    expect(content.text()).toBe('Pay to invoice[U+202E]fdp.exe[U+200B] now')
+    expect(content.text()).not.toContain('‮')
+    expect(content.findAll('[data-testid="hidden-character"]').map(marker => marker.attributes('title'))).toEqual(['right-to-left override', 'zero-width space'])
+    expect(content.find('b').exists()).toBe(false)
+    expect(card.find('[data-testid="approval-tags"]').text()).toContain('["t","launch[U+2066]"]')
+    expect(card.text()).toContain('From Sched[U+202E]uler (unverified)')
+    await card.find('[data-testid="approval-approve"]').trigger('click')
+    await vi.waitFor(() => expect(state.decisions).toEqual([{ path: 'approve', body: { event_id: 'e'.repeat(64) } }]))
+  })
+
+  it('shows ordinary content, emoji included, with no warning or markers', async () => {
+    state.pending = [waiting({ content: 'Launch 👨‍👩‍👧 ❤️‍🔥 today' })]
+    const component = await mount('administrator')
+    const card = component.find('[data-approval="p1"]')
+    expect(card.find('[data-testid="approval-hidden-warning"]').exists()).toBe(false)
+    expect(card.find('[data-testid="hidden-character"]').exists()).toBe(false)
+    expect(card.find('[data-testid="approval-content"]').text()).toBe('Launch 👨‍👩‍👧 ❤️‍🔥 today')
+  })
+
+  it('marks an encrypt\'s text, but shows a decrypt\'s ciphertext as it is', async () => {
+    state.pending = [waiting({ method: 'nip44_encrypt', ungranted: true, kind: null, content: null, tags: null, created_at: null, event_id: null, peer_pubkey: 'd'.repeat(64), payload: 'hi‮you', digest: 'f'.repeat(64) })]
+    const component = await mount('administrator')
+    expect(component.find('[data-testid="approval-payload"]').text()).toBe('hi[U+202E]you')
+    expect(component.find('[data-testid="approval-hidden-warning"]').exists()).toBe(true)
+  })
+
+  it('shows the site, path and method a login is for', async () => {
+    state.pending = [waiting({ kind: 27235, content: '', tags: [['u', 'https://exämple.com/api/login?next=/'], ['method', 'POST']] })]
+    const component = await mount('administrator')
+    const login = component.find('[data-testid="approval-http-auth"]')
+    expect(login.text()).toContain('This is a login to a website (HTTP auth)')
+    expect(login.find('[data-testid="approval-http-auth-target"]').text()).toBe('POST https://xn--exmple-cua.com/api/login?next=/')
+  })
+
+  it('says when a login doesn\'t name one site', async () => {
+    state.pending = [waiting({ kind: 27235, content: '', tags: [['method', 'GET']] })]
+    const component = await mount('administrator')
+    expect(component.find('[data-testid="approval-http-auth"]').text()).toContain('It has no u tag')
+  })
+
+  it('shows the npub of a p tag', async () => {
+    const pubkey = 'd'.repeat(64)
+    state.pending = [waiting({ tags: [['p', pubkey], ['t', 'launch']] })]
+    const component = await mount('administrator')
+    expect(component.findAll('[data-testid="approval-tag-npub"]').map(npub => npub.text())).toEqual([npubEncode(pubkey)])
+  })
+
+  it('flags an event dated more than a day from when the bunker received it', async () => {
+    const requested = new Date(Date.now() - 60_000)
+    state.pending = [waiting({ requested_at: requested.toISOString(), created_at: Math.floor(requested.getTime() / 1000) - 3 * 24 * 60 * 60 })]
+    let component = await mount('administrator')
+    expect(component.find('[data-testid="approval-clock-skew"]').text()).toBe('3 days before it was received')
+    component.unmount()
+    mounted = []
+    await clearNuxtData()
+    state.pending = [waiting({ requested_at: requested.toISOString(), created_at: Math.floor(requested.getTime() / 1000) })]
+    component = await mount('administrator')
+    expect(component.find('[data-testid="approval-clock-skew"]').exists()).toBe(false)
+  })
+
+  it('cuts long content until asked, and counts a hidden character beyond the cut', async () => {
+    state.pending = [waiting({ content: `${'a'.repeat(4999)}‮` })]
+    const component = await mount('administrator')
+    const card = component.find('[data-approval="p1"]')
+    expect(card.find('[data-testid="approval-content"]').text()).toHaveLength(2000)
+    expect(card.find('[data-testid="approval-cut"]').text()).toContain('3000 more characters not shown.')
+    expect(card.find('[data-testid="approval-hidden-warning"]').text()).toContain('1 hidden character.')
+    await card.find('[data-testid="approval-show-all"]').trigger('click')
+    expect(card.find('[data-testid="approval-content"]').text()).toBe(`${'a'.repeat(4999)}[U+202E]`)
+    expect(card.find('[data-testid="approval-cut"]').exists()).toBe(false)
   })
 })
