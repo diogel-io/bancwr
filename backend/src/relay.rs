@@ -670,6 +670,8 @@ impl RelayClient {
             Nip46Outcome::Held { notice: Some(notice), .. } => notice,
             // Held, and the console's address is unknown: the app just waits for the answer.
             Nip46Outcome::Held { notice: None, .. } => return Ok(()),
+            // A copy of a request already held (#155): its answer comes once, when it is decided.
+            Nip46Outcome::AlreadyHeld { .. } => return Ok(()),
         };
         let Some(signer) = self.state.keyring.signer(identity.as_deref()).await else {
             return Ok(());
