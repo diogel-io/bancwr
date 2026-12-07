@@ -8,23 +8,41 @@ import { defineComponent, h } from 'vue'
 import { readBody } from 'h3'
 import { finalizeEvent, generateSecretKey, getPublicKey, verifyEvent } from 'nostr-tools/pure'
 import { NuxtPage, UApp } from '#components'
-import { clearNuxtData, useRouter } from '#imports'
+import { clearNuxtData, useRouter, useState } from '#imports'
 import { FakeRelays, nostrEvent, profileEvent } from '../helpers/relays'
 import { signInAs } from '../helpers/session'
 import Profile from '~/pages/profile.vue'
 import Follows from '~/pages/follows.vue'
 import type { BunkerIdentity } from '#shared/types/bunker'
+import type { BunkerSummary } from '#shared/types/bunkers'
 
 const secret = generateSecretKey()
 const SALES = getPublicKey(secret)
 const me = 'a'.repeat(64)
+// An identity on a second bunker (#151), which only that bunker can sign as.
+const vaultSecret = generateSecretKey()
+const VAULT = getPublicKey(vaultSecret)
 
 const { holder } = vi.hoisted(() => ({
-  holder: { io: undefined as unknown, signs: [] as unknown[], ownSigner: vi.fn() }
+  holder: { io: undefined as unknown, signs: [] as unknown[], rootSigns: [] as unknown[], bunkers: [] as unknown[], ownSigner: vi.fn() }
 }))
 vi.mock('~/utils/relay-io', () => ({ createRelayIO: () => holder.io }))
 mockNuxtImport('useUserSigner', () => () => ({ signer: holder.ownSigner }))
 
+// One bunker (#151) unless a test lists several: GET /api/bunkers answers at once.
+registerEndpoint('/api/bunkers', () => holder.bunkers)
+registerEndpoint('/api/bunkers/root/identities', {
+  method: 'GET',
+  handler: (): BunkerIdentity[] => [{ pubkey: VAULT, npub: 'npub1vault', label: 'Vault', is_primary: true, available: true, members: [] }]
+})
+registerEndpoint(`/api/bunkers/root/identities/${VAULT}/sign`, {
+  method: 'POST',
+  handler: async (event) => {
+    const template = await readBody(event)
+    holder.rootSigns.push({ ...template })
+    return finalizeEvent(template, vaultSecret)
+  }
+})
 registerEndpoint('/api/bunker/status', () => ({ status: 'healthy', pubkey: 'npub1test', version: '0.1.0', checks: [] }))
 registerEndpoint('/api/bunker/identities', {
   method: 'GET',
@@ -68,6 +86,11 @@ describe('Editing an identity (#150)', () => {
     relays = new FakeRelays()
     holder.io = relays
     holder.signs = []
+    holder.rootSigns = []
+    holder.bunkers = []
+    // The bunker list is shared state: back to unread, as on a fresh page load.
+    useState('bunkers').value = []
+    useState('bunkers-loaded').value = false
     holder.ownSigner.mockReset()
   })
 
@@ -166,6 +189,23 @@ describe('Editing an identity (#150)', () => {
     const notAKey = await mount(Profile, '/identities/not-a-key/profile')
     expect(notAKey.find('[data-testid="editing-identity-missing"]').exists()).toBe(true)
     expect(relays.queries).toBe(0)
+    expect(holder.signs).toHaveLength(0)
+  })
+
+  it('has the bunker that holds the identity sign as it, with several bunkers (#151)', async () => {
+    const summary = (id: string, label: string, isDefault: boolean): BunkerSummary =>
+      ({ id, label, default: isDefault, status: 'healthy', pubkey: null, identities: [], role: 'administrator', signedIn: true })
+    holder.bunkers = [summary('main', 'Main office', true), summary('root', 'Root vault', false)]
+    relays.events.push(profileEvent(VAULT, { name: 'Vault' }, 100))
+    const component = await mount(Profile, `/identities/${VAULT}/profile`)
+    await vi.waitFor(() => expect(component.find('[data-testid="editing-identity"]').text()).toContain('Editing Vault'))
+    const name = await nameLabel(component)
+    await component.find(`#${name.attributes('for')}`).setValue('Company vault')
+    await component.find('[data-testid="profile-save"]').trigger('click')
+    await vi.waitFor(() => expect(relays.published).toHaveLength(1))
+
+    expect(relays.published[0]!.pubkey).toBe(VAULT)
+    expect(holder.rootSigns).toHaveLength(1)
     expect(holder.signs).toHaveLength(0)
   })
 })

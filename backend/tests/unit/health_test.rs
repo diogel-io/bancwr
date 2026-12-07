@@ -39,6 +39,7 @@ fn bare_state(db: Database, nip46_enabled: bool, relay_urls: Vec<String>) -> App
         console_url: None,
         relay_check_seconds: bunker::config::DEFAULT_RELAY_CHECK_SECONDS,
         nip46_window_minutes: bunker::config::DEFAULT_NIP46_WINDOW_MINUTES,
+        member_proof: bunker::config::MemberProofMode::Off,
     };
     AppState::new(Signer::new(keys.secret_key().clone()), db, config)
 }

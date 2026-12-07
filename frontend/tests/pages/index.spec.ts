@@ -2,6 +2,7 @@ import { describe, it, expect, beforeEach } from 'vitest'
 import { mountSuspended, registerEndpoint } from '@nuxt/test-utils/runtime'
 import { createError } from 'h3'
 import type { BunkerStatus, LogEntry, Nip46Connection } from '#shared/types/bunker'
+import type { BunkerSummary } from '#shared/types/bunkers'
 import { signInAs } from '../helpers/session'
 import Index from '../../app/pages/index.vue'
 import { clearNuxtData, useState } from '#imports'
@@ -26,6 +27,10 @@ const mockConnections: Partial<Nip46Connection>[] = [
 const mockMyLogs: LogEntry[] = [
   { id: '2', event_id: 'e2', pubkey: 'c'.repeat(64), event_kind: 1, timestamp: '2025-01-02T10:00:00Z', member_pubkey: 'a'.repeat(64), member_name: 'Gary', connection_id: 'c1' }
 ]
+
+// The bunkers the console manages (#151): none listed is one bunker, as before.
+let bunkers: BunkerSummary[] = []
+registerEndpoint('/api/bunkers', () => bunkers)
 
 function serve(admin: { logs?: () => unknown, connections?: () => unknown } = {}, status: BunkerStatus = mockStatus) {
   requested = []
@@ -59,6 +64,10 @@ function serve(admin: { logs?: () => unknown, connections?: () => unknown } = {}
 describe('Index page', () => {
   beforeEach(async () => {
     await clearNuxtData()
+    // Set rather than cleared: a page still mounted reads it (#151).
+    useState('bunkers').value = []
+    useState('bunkers-loaded').value = false
+    bunkers = []
     // The health state is shared with the navbar indicator (#28), and outlives a mount.
     useState('bunker-health').value = { state: 'unknown', checks: [] }
   })
@@ -148,5 +157,54 @@ describe('Index page', () => {
         expect(component.text()).toContain(state)
       })
     }
+  })
+
+  // Several bunkers (#151): each bunker's metrics under its label, and every bunker's activity.
+  describe('with several bunkers', () => {
+    beforeEach(() => signInAs('administrator'))
+    const bunker = (id: string, over: Partial<BunkerSummary> = {}): BunkerSummary => ({
+      id, label: id === 'main' ? 'Main' : 'Root', default: id === 'main', status: 'healthy', pubkey: null, identities: [], role: 'administrator', signedIn: true, ...over
+    })
+    registerEndpoint('/api/bunkers/root/metrics', () => ({ ...mockMetrics, total_signatures: 777 }))
+    registerEndpoint('/api/bunkers/root/logs', () => [
+      { id: '9', event_id: 'e9', pubkey: 'npub1rooted', event_kind: 7, timestamp: '2025-01-03T10:00:00Z' }
+    ] satisfies LogEntry[])
+
+    it('shows each bunker\'s metrics under its label, and merges their activity newest first, naming the bunker', async () => {
+      bunkers = [bunker('main'), bunker('root')]
+      serve()
+      const component = await mountSuspended(Index)
+
+      expect(component.find('[data-bunker="main"]').text()).toContain('Main')
+      expect(component.find('[data-bunker="main"]').text()).toContain('1234')
+      expect(component.find('[data-bunker="root"]').text()).toContain('Root')
+      expect(component.find('[data-bunker="root"]').text()).toContain('777')
+      const rows = component.findAll('tbody tr')
+      expect(rows[0]!.text()).toContain('npub1rooted')
+      expect(rows[0]!.find('[data-testid="log-bunker"]').text()).toBe('Root')
+      expect(rows[1]!.text()).toContain('npub1alice')
+      expect(rows[1]!.find('[data-testid="log-bunker"]').text()).toBe('Main')
+    })
+
+    it('shows a bunker that doesn\'t answer as unreachable, in red, and the others still', async () => {
+      bunkers = [bunker('main'), bunker('root', { status: 'unreachable' })]
+      serve()
+      const component = await mountSuspended(Index)
+
+      const unreachable = component.find('[data-bunker="root"] [data-testid="bunker-metrics-unreachable"]')
+      expect(unreachable.text()).toContain('Unreachable')
+      expect(unreachable.classes()).toContain('text-error')
+      expect(component.find('[data-bunker="main"]').text()).toContain('1234')
+    })
+
+    it('shows one bunker\'s dashboard, unchanged, when the member is held by one', async () => {
+      bunkers = [bunker('main'), bunker('root', { role: null })]
+      serve()
+      const component = await mountSuspended(Index)
+
+      expect(component.find('[data-testid="bunker-metrics"]').exists()).toBe(false)
+      expect(component.text()).toContain('1234')
+      expect(component.find('[data-testid="log-bunker"]').exists()).toBe(false)
+    })
   })
 })

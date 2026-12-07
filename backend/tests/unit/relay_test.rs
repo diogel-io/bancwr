@@ -27,6 +27,7 @@ async fn test_relay_client_new() {
         console_url: None,
         relay_check_seconds: bunker::config::DEFAULT_RELAY_CHECK_SECONDS,
         nip46_window_minutes: bunker::config::DEFAULT_NIP46_WINDOW_MINUTES,
+        member_proof: bunker::config::MemberProofMode::Off,
     };
     let state = AppState::new(signer, db, config);
     let client = RelayClient::new(relays, state).await;
@@ -52,6 +53,7 @@ async fn test_relay_client_empty_relays() {
         console_url: None,
         relay_check_seconds: bunker::config::DEFAULT_RELAY_CHECK_SECONDS,
         nip46_window_minutes: bunker::config::DEFAULT_NIP46_WINDOW_MINUTES,
+        member_proof: bunker::config::MemberProofMode::Off,
     };
     let state = AppState::new(signer, db, config);
     let client = RelayClient::new(relays, state).await;
@@ -80,6 +82,7 @@ mod set_relays {
             console_url: None,
             relay_check_seconds: bunker::config::DEFAULT_RELAY_CHECK_SECONDS,
             nip46_window_minutes: bunker::config::DEFAULT_NIP46_WINDOW_MINUTES,
+            member_proof: bunker::config::MemberProofMode::Off,
         };
         (AppState::new(Signer::new(keys.secret_key().clone()), Database::new(":memory:").unwrap(), config), keys)
     }
@@ -197,6 +200,7 @@ mod requests {
             console_url: None,
             relay_check_seconds: bunker::config::DEFAULT_RELAY_CHECK_SECONDS,
             nip46_window_minutes: bunker::config::DEFAULT_NIP46_WINDOW_MINUTES,
+            member_proof: bunker::config::MemberProofMode::Off,
         };
         let state = AppState::new(Signer::new(keys.secret_key().clone()), Database::new(path).unwrap(), config);
         let client = RelayClient::new(vec![], state.clone()).await.unwrap();
@@ -507,6 +511,7 @@ mod delivery_over_a_relay {
             console_url: None,
             relay_check_seconds: bunker::config::DEFAULT_RELAY_CHECK_SECONDS,
             nip46_window_minutes: bunker::config::DEFAULT_NIP46_WINDOW_MINUTES,
+            member_proof: bunker::config::MemberProofMode::Off,
         };
         let state = AppState::new(Signer::new(keys.secret_key().clone()), Database::new(":memory:").unwrap(), config);
         let client = RelayClient::new(vec![], state.clone()).await.unwrap();

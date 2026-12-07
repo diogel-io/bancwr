@@ -152,4 +152,40 @@ describe('Connect an app (#148)', () => {
     await flushPromises()
     expect(component.find('[data-testid="connect-app-error"]').text()).toContain('None of the app\'s relays took the bunker\'s answer')
   })
+
+  it('reads and connects on the bunker of the identity chosen, with several bunkers (#151)', async () => {
+    const seen = vi.fn(async (_uri: string, _bunker?: string) => preview())
+    const connect = vi.fn(async (_request: NostrConnectRequest, _bunker?: string) => ({}) as Nip46Connection)
+    const InApp = defineComponent({
+      render: () => h(UApp, () => h(ConnectApp, {
+        members: [...members.map(m => ({ ...m, bunker: 'main' })), { ...members[0]!, bunker: 'root' }],
+        self: me,
+        administrator: true,
+        administers: () => true,
+        bunkerLabel: (id?: string) => id === 'root' ? 'Root' : 'Main',
+        identities: [
+          { ...identities[0]!, bunker: 'main' },
+          { pubkey: '7'.repeat(64), npub: 'npub1root', label: 'Root brand', is_primary: true, available: true, members: [me], bunker: 'root' }
+        ],
+        preview: seen,
+        connect
+      }))
+    })
+    const component = await mountSuspended(InApp, { attachTo: document.body })
+    mounted.push(component)
+    await read(component)
+    expect(seen).toHaveBeenLastCalledWith(CODE, 'main')
+    await component.find('#connect-app-identity').trigger('click')
+    await flushPromises()
+    ;([...document.body.querySelectorAll('[role="option"]')].find(o => o.textContent?.trim() === 'Root brand (Root)') as HTMLElement).dispatchEvent(new Event('pointerup', { bubbles: true }))
+    await flushPromises()
+    // Read again on the root bunker, whose connections and relays it is.
+    expect(seen).toHaveBeenLastCalledWith(CODE, 'root')
+    expect(component.find('[data-testid="connect-app-signs-as"]').text()).toBe('Signs as Root brand (npub1root) on Root')
+    await component.find('[data-testid="connect-app-confirm"]').trigger('submit')
+    await flushPromises()
+    expect(connect).toHaveBeenCalledTimes(1)
+    expect(connect.mock.calls[0]![1]).toBe('root')
+    expect(connect.mock.calls[0]![0]).not.toHaveProperty('identity')
+  })
 })

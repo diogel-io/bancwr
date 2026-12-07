@@ -1,31 +1,39 @@
 <script setup lang="ts">
-import { useFetch, computed } from '#imports'
+import { computed } from '#imports'
 import { ROLE_LABELS } from '#shared/types/bunker'
 import type { LogEntry, Nip46Connection } from '#shared/types/bunker'
 import { isForbidden } from '~/utils/access'
 import { relativeTime } from '~/utils/connections'
+import { newestFirst } from '~/utils/logs'
 
 // Role-aware (#26, #77). Every role sees the bunker's health. Administrators also get metrics and
 // everyone's recent activity; signers their connected apps and their own recent signatures
 // (logs/mine). Each view requests only its own role's data, which the bunker would refuse to the
 // other anyway (#25).
+//
+// With several bunkers (#151) each is read from every bunker that holds the member and merged, each
+// row named with its bunker; metrics are each administered bunker's, under its label, and a bunker
+// that doesn't answer is shown as unreachable while the others keep working. Administering any of
+// them shows the administrator's view. With one bunker, nothing changes.
 const auth = useAuth()
 const role = computed(() => auth.state.value.status === 'signed-in' ? auth.state.value.role : undefined)
-const isAdministrator = computed(() => role.value === 'administrator')
-const isSigner = computed(() => role.value === 'signer')
+const bunkerList = useBunkers()
+await bunkerList.ensure()
+const isAdministrator = computed(() => role.value === 'administrator'
+  || (bunkerList.several.value && bunkerList.bunkers.value.some(b => b.role === 'administrator')))
+const isSigner = computed(() => role.value === 'signer' && !isAdministrator.value)
 
 // The same polled state as the navbar indicator (#28), so the two never disagree.
 const { health, ensure } = useBunkerHealth()
 await ensure()
-const { data: logs, error: logsError } = await useFetch<LogEntry[]>('/api/bunker/logs', {
+const { data: logs, error: logsError } = await useAllBunkers<LogEntry>('/logs', 'dashboard-logs', {
   immediate: isAdministrator.value
 })
 // The signer's own: the bunker scopes both to the caller.
-const { data: myConnections, error: connectionsError } = await useFetch<Nip46Connection[]>('/api/bunker/connections', {
-  key: 'dashboard-connections',
+const { data: myConnections, error: connectionsError } = await useAllBunkers<Nip46Connection>('/connections', 'dashboard-connections', {
   immediate: isSigner.value
 })
-const { data: myLogs, error: myLogsError } = await useFetch<LogEntry[]>('/api/bunker/logs/mine', {
+const { data: myLogs, error: myLogsError } = await useAllBunkers<LogEntry>('/logs/mine', 'dashboard-my-logs', {
   immediate: isSigner.value
 })
 
@@ -33,8 +41,12 @@ const { data: myLogs, error: myLogsError } = await useFetch<LogEntry[]>('/api/bu
 const DOT: Record<string, string> = { healthy: 'bg-success', degraded: 'bg-warning', unhealthy: 'bg-error' }
 const dotClass = computed(() => DOT[health.value.state] ?? 'bg-neutral-400')
 
-const recentLogs = computed(() => (Array.isArray(logs.value) ? logs.value.slice(0, 5) : []))
-const myRecentLogs = computed(() => (Array.isArray(myLogs.value) ? myLogs.value.slice(0, 5) : []))
+// Each bunker lists its newest first, so merged, the newest five of all of them are among them.
+const newest = (rows: LogEntry[] | null | undefined) => Array.isArray(rows)
+  ? (bunkerList.several.value ? newestFirst(rows) : rows).slice(0, 5)
+  : []
+const recentLogs = computed(() => newest(logs.value))
+const myRecentLogs = computed(() => newest(myLogs.value))
 
 const activeConnections = computed(() => (Array.isArray(myConnections.value) ? myConnections.value : []).filter(c => !c.revoked_at))
 /** The most recently connected of the signer's active apps. */

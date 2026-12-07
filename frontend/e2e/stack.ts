@@ -57,27 +57,44 @@ export function compose(args: string[], options: { capture?: boolean } = {}): st
  * the port so `test:e2e:stack:down` finds them from another process. Sets E2E_DATA_DIR,
  * E2E_ROOT_KEY_FILE and E2E_SESSIONS_DIR (#100), which compose.e2e.yaml needs even to stop the stack.
  */
-export function keyStorage(): { dir: string, data: string, rootKey: string, sessions: string } {
+export function keyStorage() {
   const dir = join(tmpdir(), `bancwr-e2e-${process.env.E2E_PORT || DEFAULT_PORT}`)
-  const paths = { dir, data: join(dir, 'data'), rootKey: join(dir, 'root_key'), sessions: join(dir, 'sessions') }
+  const paths = {
+    dir,
+    data: join(dir, 'data'),
+    rootKey: join(dir, 'root_key'),
+    sessions: join(dir, 'sessions'),
+    // The console's copy of the main bunker's proxy secret, and the second bunker's own (#151).
+    mainProxySecret: join(dir, 'main_proxy_secret'),
+    rootData: join(dir, 'root-data'),
+    rootRootKey: join(dir, 'root-root_key'),
+    rootProxySecret: join(dir, 'root-proxy_secret')
+  }
   process.env.E2E_DATA_DIR = paths.data
   process.env.E2E_ROOT_KEY_FILE = paths.rootKey
   process.env.E2E_SESSIONS_DIR = paths.sessions
+  process.env.E2E_MAIN_PROXY_SECRET_FILE = paths.mainProxySecret
+  process.env.E2E_ROOT_DATA_DIR = paths.rootData
+  process.env.E2E_ROOT_ROOT_KEY_FILE = paths.rootRootKey
+  process.env.E2E_ROOT_PROXY_SECRET_FILE = paths.rootProxySecret
   return paths
 }
 
 /** A fresh, empty key storage: a world-writable data directory and a random root credential. */
 function prepareKeyStorage(): void {
-  const { dir, data, rootKey, sessions } = keyStorage()
+  const { dir, data, rootKey, sessions, mainProxySecret, rootData, rootRootKey, rootProxySecret } = keyStorage()
   rmSync(dir, { recursive: true, force: true })
   // The frontend's session store (#100), beside the bunker's data, removed with it.
-  for (const path of [data, sessions]) {
+  for (const path of [data, sessions, rootData]) {
     mkdirSync(path, { recursive: true })
     // Both containers run as UID 65532 (#16), which differs from this user under Docker and Podman.
     chmodSync(path, 0o777)
   }
   // Throwaway, and readable by the container's user. A deployment's is 0400, owned by UID 65532.
   writeFileSync(rootKey, `${randomBytes(32).toString('hex')}\n`, { mode: 0o644 })
+  writeFileSync(rootRootKey, `${randomBytes(32).toString('hex')}\n`, { mode: 0o644 })
+  writeFileSync(mainProxySecret, `${process.env.E2E_PROXY_SECRET ?? ''}\n`, { mode: 0o644 })
+  writeFileSync(rootProxySecret, `${randomBytes(32).toString('hex')}\n`, { mode: 0o644 })
 }
 
 /**
@@ -101,6 +118,16 @@ export function up(): void {
     process.env.BUNKER_NSEC = process.env.E2E_BRAND_NSEC
     try {
       compose(['run', '--rm', '--no-deps', '-e', 'BUNKER_NSEC', 'bunker', 'import-key', '--add', '--label', 'e2e brand'])
+    } finally {
+      process.env.BUNKER_NSEC = primary
+    }
+  }
+  // The second bunker's primary (#151), through the same variable.
+  if (process.env.E2E_ROOT_NSEC) {
+    const primary = process.env.BUNKER_NSEC
+    process.env.BUNKER_NSEC = process.env.E2E_ROOT_NSEC
+    try {
+      compose(['run', '--rm', '--no-deps', '-e', 'BUNKER_NSEC', 'bunker-root', 'import-key'])
     } finally {
       process.env.BUNKER_NSEC = primary
     }

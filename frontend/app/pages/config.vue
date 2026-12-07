@@ -8,6 +8,13 @@ import { isForbidden } from '~/utils/access'
 // it, the bunker's own relays (#78), which an administrator can change unless NIP46_RELAYS sets
 // them, and the log retention policy (#96).
 const { data: config, error } = await useFetch<ConfigResponse>('/api/bunker/config')
+
+// With several bunkers (#151), each keeps its own NIP-46 relays: one section per bunker the member
+// administers, headed with its label. With one bunker, the one section as before.
+const bunkers = useBunkers()
+await bunkers.ensure()
+const { several } = bunkers
+const administered = computed(() => bunkers.bunkers.value.filter(b => b.role === 'administrator'))
 </script>
 
 <template>
@@ -66,7 +73,15 @@ const { data: config, error } = await useFetch<ConfigResponse>('/api/bunker/conf
         <IdentitiesSection />
 
         <!-- The bunker's own NIP-46 relays (#78): editable unless NIP46_RELAYS sets them. -->
-        <BunkerRelaysSection />
+        <template v-if="several">
+          <BunkerRelaysSection
+            v-for="b in administered"
+            :key="b.id"
+            :bunker="b.id"
+            :label="b.label"
+          />
+        </template>
+        <BunkerRelaysSection v-else />
 
         <!-- How long the signing log and audit events are kept (#96). -->
         <LogRetention />

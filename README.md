@@ -300,6 +300,37 @@ Connected apps are rate limited from this version. Apps connected before the upg
 limited to the default of 60 signing and encryption requests a minute with a burst of 20. An app
 that needs more, such as a bulk poster, needs a new token issued with a higher limit.
 
+### Upgrading: member proof (#151)
+
+From this version each bunker checks every member's own sign-in itself, rather than trusting the
+console to say who is calling (**member proof**, `BANCWR_MEMBER_PROOF`, on by default). The console
+passes the member's one signed sign-in event to each bunker, which starts a session of its own for
+them, so nothing changes for a member: it is the same single signature. What the upgrade needs:
+
+- **Upgrade the console and the bunker together.** An older console sends no member session, so a
+  bunker with member proof refuses every member. Compose upgrades both at once. If you run them
+  apart, set `BANCWR_MEMBER_PROOF=off` on the bunker until both are upgraded, then remove it.
+- **Everyone signs in again once.** Sessions from before the upgrade hold no bunker session, so the
+  console ends them.
+- **Outside compose, set `BANCWR_CONSOLE_URL`** on the bunker to the console's origin: the bunker
+  won't start with member proof on without it. Compose already sets it from `NUXT_SITE_ORIGIN`.
+
+### Several bunkers (#151)
+
+One console can manage several bunkers, each a separate process with its own data, root credential,
+backup passphrase and proxy secret, so a key that must not share another's fate, such as a company
+root, lives in a bunker of its own. Members sign in once; the console's pages show every bunker's
+identities, connections, held requests and logs together, with the bunker named beside each
+identity, and the header's health is the worst of them. With one bunker, nothing about bunkers
+appears. `compose.several-bunkers.yaml` adds a second bunker beside `compose.yaml`:
+
+```bash
+podman compose -f compose.yaml -f compose.several-bunkers.yaml up -d
+```
+
+[Running several bunkers](docs/operating.md#running-several-bunkers) covers creating its files,
+importing its key, backing each one up, and keeping each bunker's files apart.
+
 ### More than one identity (#103)
 
 One bunker can sign as several Nostr keys, for an agency, a brand with several accounts, or a
@@ -469,6 +500,9 @@ lists them all, with what each one means.
 - A key the bunker generates exists only in its database and backups, and can't be exported. Lose
   the database, every backup or the root credential, and that identity is gone for good (#146).
 - The primary identity can't be retired or replaced.
+- A compromised console can act as each member who signs in while it is compromised, on every bunker
+  they belong to, until those sessions end, 12 hours after sign-in, or they sign out (#151). It
+  can't act as a member who doesn't sign in, unless a bunker runs with `BANCWR_MEMBER_PROOF=off`.
 
 ## Security
 

@@ -498,7 +498,7 @@ pub fn create_router(state: AppState) -> Router {
     let nonces = std::sync::Arc::new(Nonces::default());
     let guarded = |routes: Router<AppState>, access: Access| match &secret {
         Some(secret) => routes.route_layer(axum::middleware::from_fn_with_state(
-            Guard { secret: secret.clone(), db: state.db.clone(), access, nonces: nonces.clone() },
+            Guard { secret: secret.clone(), db: state.db.clone(), access, nonces: nonces.clone(), member_proof: state.member_proof.clone() },
             crate::proxy_auth::guard,
         )),
         None => routes,
@@ -555,7 +555,15 @@ pub fn create_router(state: AppState) -> Router {
             "/api/bunker/identities/:pubkey/members/:member",
             put(crate::identities_api::grant_identity).delete(crate::identities_api::remove_identity_grant),
         )
-        .route("/api/bunker/identities/:pubkey/sign", post(crate::identities_api::sign_as_identity));
+        .route("/api/bunker/identities/:pubkey/sign", post(crate::identities_api::sign_as_identity))
+        // Ending the caller's own bunker session (#151), which the request carries.
+        .route("/api/bunker/auth/logout", post(crate::member_proof_api::logout));
+
+    // Member proof (#151): starting a member's session on this bunker from their own sign-in. The
+    // service identity's, since the console asks before the member has a session here.
+    let member_proof = Router::new()
+        .route("/api/bunker/auth/challenge", post(crate::member_proof_api::challenge))
+        .route("/api/bunker/auth/proof", post(crate::member_proof_api::proof));
 
     // No CORS layer: browsers only ever call the frontend's Nitro server, which reaches the bunker
     // server-side. Without CORS headers, a browser on another site cannot call it. There is no
@@ -568,6 +576,7 @@ pub fn create_router(state: AppState) -> Router {
         .merge(guarded(administration, Access::Administrator))
         .merge(guarded(lookup, Access::AdministratorOrService))
         .merge(guarded(signer, Access::Signer))
+        .merge(guarded(member_proof, Access::Service))
         .layer(TraceLayer::new_for_http())
         .with_state(state)
 }
@@ -581,6 +590,8 @@ pub struct LockedState {
     pub version: String,
     pub nip46_enabled: bool,
     pub db: std::sync::Arc<crate::db::Database>,
+    /// As `AppState::member_proof` (#151): sessions started before the bunker locked still work.
+    pub member_proof: Option<std::sync::Arc<crate::member_proof::MemberProof>>,
 }
 
 /// The body every route but the status and the member lookup answers with while locked.
@@ -618,26 +629,34 @@ async fn locked_fallback(State(state): State<LockedState>) -> (StatusCode, Json<
 }
 
 /// The router while the bunker is locked (#94). Nothing here can sign. `/health` answers 503 with
-/// the reason; the status and the member lookup that sign-in needs keep their guards, so an
-/// administrator can sign in and read why; every other route answers 503.
+/// the reason; the status, the member lookup and, with member proof (#151), starting and ending a
+/// bunker session keep their guards, so an administrator can sign in and read why; every other
+/// route answers 503.
 pub fn create_locked_router(state: LockedState, proxy_secret: Option<String>) -> Router {
     let secret = proxy_secret.map(|secret| -> std::sync::Arc<[u8]> { secret.into_bytes().into() });
     // One set of used nonces for both guarded routes, as in `create_router`.
     let nonces = std::sync::Arc::new(Nonces::default());
     let guarded = |routes: Router<LockedState>, access: Access| match &secret {
         Some(secret) => routes.route_layer(axum::middleware::from_fn_with_state(
-            Guard { secret: secret.clone(), db: state.db.clone(), access, nonces: nonces.clone() },
+            Guard { secret: secret.clone(), db: state.db.clone(), access, nonces: nonces.clone(), member_proof: state.member_proof.clone() },
             crate::proxy_auth::guard,
         )),
         None => routes,
     };
     let status = Router::new().route(STATUS_PATH, get(locked_status));
+    // Member proof (#151): an administrator can still sign in to a locked bunker to read why.
+    let member_proof = Router::new()
+        .route("/api/bunker/auth/challenge", post(crate::member_proof_api::locked_challenge))
+        .route("/api/bunker/auth/proof", post(crate::member_proof_api::locked_proof));
+    let member_logout = Router::new().route("/api/bunker/auth/logout", post(crate::member_proof_api::locked_logout));
     let lookup = Router::new().route("/api/bunker/team/by-pubkey/:pubkey", get(locked_lookup));
 
     Router::new()
         .route(HEALTH_PATH, get(locked_health))
         .merge(guarded(status, Access::Health))
         .merge(guarded(lookup, Access::AdministratorOrService))
+        .merge(guarded(member_proof, Access::Service))
+        .merge(guarded(member_logout, Access::Signer))
         .fallback(locked_fallback)
         .layer(TraceLayer::new_for_http())
         .with_state(state)

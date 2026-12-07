@@ -33,6 +33,7 @@ async fn test_health_check_handler() {
         console_url: None,
         relay_check_seconds: bunker::config::DEFAULT_RELAY_CHECK_SECONDS,
         nip46_window_minutes: bunker::config::DEFAULT_NIP46_WINDOW_MINUTES,
+        member_proof: bunker::config::MemberProofMode::Off,
     };
     let state = AppState::new(signer, db, config);
     let app = create_router(state);
@@ -74,6 +75,7 @@ async fn test_status_handler() {
         console_url: None,
         relay_check_seconds: bunker::config::DEFAULT_RELAY_CHECK_SECONDS,
         nip46_window_minutes: bunker::config::DEFAULT_NIP46_WINDOW_MINUTES,
+        member_proof: bunker::config::MemberProofMode::Off,
     };
     let state = AppState::new(signer, db, config);
     let app = create_router(state);
@@ -123,6 +125,7 @@ async fn test_get_logs_handler() {
         console_url: None,
         relay_check_seconds: bunker::config::DEFAULT_RELAY_CHECK_SECONDS,
         nip46_window_minutes: bunker::config::DEFAULT_NIP46_WINDOW_MINUTES,
+        member_proof: bunker::config::MemberProofMode::Off,
     };
     let state = AppState::new(signer, db, config);
     let app = create_router(state);
@@ -166,6 +169,7 @@ async fn test_get_config_handler() {
         console_url: None,
         relay_check_seconds: bunker::config::DEFAULT_RELAY_CHECK_SECONDS,
         nip46_window_minutes: bunker::config::DEFAULT_NIP46_WINDOW_MINUTES,
+        member_proof: bunker::config::MemberProofMode::Off,
     };
     let state = AppState::new(signer, db, config);
     let app = create_router(state);

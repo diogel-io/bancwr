@@ -1,10 +1,21 @@
 // Departments (#147, departments ADR): each identity that isn't administrator only is one
 // department, its members are the members granted it, and a lead also manages it.
 import type { BunkerIdentity, DepartmentRole, TeamMember } from '#shared/types/bunker'
+import type { BunkerSummary } from '#shared/types/bunkers'
 
 /** The identities listed as departments: not administrator only, and listed with their members. */
-export function departmentsOf(identities: readonly BunkerIdentity[]): BunkerIdentity[] {
+export function departmentsOf<T extends BunkerIdentity>(identities: readonly T[]): T[] {
   return identities.filter(identity => !identity.admin_only && identity.members !== undefined)
+}
+
+/**
+ * The identities held by the default bunker (#151), whose team the Team pages show: with one
+ * bunker, all of them. Another bunker's identities have another team, so they aren't offered there.
+ */
+export function onDefaultBunker<T extends { bunker?: string }>(identities: readonly T[], bunkers: readonly Pick<BunkerSummary, 'id' | 'default'>[]): T[] {
+  if (bunkers.length <= 1) return [...identities]
+  const fallback = bunkers.find(b => b.default)?.id
+  return identities.filter(identity => (identity.bunker ?? fallback) === fallback)
 }
 
 /** A member's role in a department, or undefined when they are not in it. */

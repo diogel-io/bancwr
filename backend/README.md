@@ -114,6 +114,8 @@ its group:
 | `POST /api/bunker/team` | yes | a lead: signers into their departments | |
 | `DELETE`, `PATCH /api/bunker/team/:id` | yes | | |
 | `GET /api/bunker/team/by-pubkey/:pubkey` | yes | | yes |
+| `POST /api/bunker/auth/challenge`, `/proof` (#151) | | | yes |
+| `POST /api/bunker/auth/logout` (#151) | own session | own session | |
 | `GET`, `PUT /api/bunker/relays` | yes | | |
 | `POST`, `GET /api/bunker/connections/tokens`; `DELETE /api/bunker/connections/tokens/:id` | all | own, and a lead's department's | |
 | `GET /api/bunker/connections` | all | own, and a lead's department's | |
@@ -142,8 +144,37 @@ anything but a signer, with `403 {"error":"not_your_department"}`. Only administ
 remove a lead, mark an identity administrator only, remove members from the bunker, change roles,
 or read logs, metrics, relays and configuration.
 
-`BANCWR_PROXY_SECRET` is required: the bunker does not start without it (#11). The bunker has no
-CORS headers: browsers never call it directly.
+`BANCWR_PROXY_SECRET` is required: the bunker does not start without it (#11). It may instead be
+read from the file `BANCWR_PROXY_SECRET_FILE` names, trimmed, at least 32 characters; setting both
+is refused (#151). The bunker has no CORS headers: browsers never call it directly.
+
+#### Member proof (#151)
+
+With `BANCWR_MEMBER_PROOF=required` the console's signature no longer says alone who is calling: a
+member identity is accepted only with a bunker session started from that member's own sign-in, sent
+as `x-bancwr-member-session`. Without one, or with one started for another pubkey, the request is
+`401 {"error":"not_authenticated","reason":"member_proof_required"}`. The `service` identity needs
+none. `required` is the default, and needs `BANCWR_CONSOLE_URL`; the bunker refuses to start without
+it. `off` is only for an older console run apart from the bunker during an upgrade: the routes below
+then answer `404 {"error":"member_proof_off"}` and the signature decides alone, as before 0.2.0.
+
+1. `POST /api/bunker/auth/challenge`, as `service`: `{"challenge": "<64 hex>"}`, single use, for
+   300 s. At most 1,000 wait at once; past that, 429 `too_many_challenges`.
+2. The member signs their NIP-98 sign-in (kind 27235) as for the console, with the bunker's
+   challenge in the body's `proofs` array, so the event's `payload` tag covers it.
+3. `POST /api/bunker/auth/proof`, as `service`, with `{"authorization": "Nostr <base64 event>",
+   "body": "<the exact body signed>"}`. The bunker checks the event as the console does, with
+   `BANCWR_CONSOLE_URL` + `/api/auth/login` as its `u`, and uses up every challenge of its own in
+   `proofs`, whether or not the rest passes. It answers `{"session", "expires_at", "pubkey",
+   "role"}`; 401 with the reason (`malformed_authorization`, `wrong_kind`, `bad_signature`,
+   `stale_event`, `wrong_url`, `wrong_method`, `payload_mismatch`, `expired_challenge`,
+   `unknown_challenge`); 403 `{"error":"forbidden","reason":"bunker_key"}` for one of the bunker's
+   own identities; 403 `not_registered` for a key not in its team.
+4. `POST /api/bunker/auth/logout`, as the member with their session, ends it: `{"ended": true}`.
+
+A session lasts 12 hours. The bunker keeps only its SHA-256, in the database, so a restart keeps it;
+each member keeps at most 20, the oldest ended first, and a restore ends them all. The routes are on
+the locked router too, so an administrator can still sign in and read why a bunker is locked.
 
 The examples below leave the three headers out for brevity; every `/api/bunker/*` request needs
 them.

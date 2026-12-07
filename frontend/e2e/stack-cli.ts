@@ -18,6 +18,9 @@ if (command === 'up') {
   process.env.E2E_ADMIN_NPUB = npubFromNsec(adminNsec)
   process.env.E2E_PROXY_SECRET = randomBytes(32).toString('hex')
   process.env.E2E_SESSION_PASSWORD = randomBytes(32).toString('hex')
+  // The second bunker (#151): its primary and first administrator, throwaway too.
+  process.env.E2E_ROOT_NSEC = generateNsec()
+  process.env.E2E_ROOT_ADMIN_NPUB = npubFromNsec(generateNsec())
   up()
   await waitForStack(adminNsec)
 
@@ -36,7 +39,7 @@ if (command === 'up') {
   process.stdout.write('Stop it with: pnpm test:e2e:stack:down\n')
 } else if (command === 'down') {
   // compose interpolates the whole file, even to stop it; these values are never used.
-  for (const name of ['E2E_ADMIN_NPUB', 'E2E_PROXY_SECRET', 'E2E_SESSION_PASSWORD']) {
+  for (const name of ['E2E_ADMIN_NPUB', 'E2E_ROOT_ADMIN_NPUB', 'E2E_PROXY_SECRET', 'E2E_SESSION_PASSWORD']) {
     process.env[name] ??= 'unused'
   }
   down()

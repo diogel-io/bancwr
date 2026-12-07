@@ -5,6 +5,7 @@ import { useFetch, ref, reactive, useToast, computed, watch } from '#imports'
 import { ROLE_LABELS, ROLES } from '#shared/types/bunker'
 import type { AddTeamMemberRequest, TeamMember } from '#shared/types/bunker'
 import { isForbidden } from '~/utils/access'
+import { onDefaultBunker } from '~/utils/departments'
 
 const { data: team, error, refresh } = await useFetch<TeamMember[]>('/api/bunker/team', { key: 'team-list' })
 
@@ -19,8 +20,12 @@ const roles = ROLES.map(value => ({ label: ROLE_LABELS[value], value }))
 
 // The departments a new member joins (#103, #147), offered only on a bunker with several
 // identities: the primary preselected, as the bunker grants it when none is named. Administrator
-// only identities have no members, so they are not offered.
-const { list: allIdentities, several } = useIdentities()
+// only identities have no members, so they are not offered. With several bunkers (#151), this is
+// the default bunker's team, so only that bunker's identities are offered and named.
+const { list: everyBunkers } = useIdentities()
+const bunkers = useBunkers()
+const allIdentities = computed(() => onDefaultBunker(everyBunkers.value, bunkers.bunkers.value))
+const several = computed(() => allIdentities.value.length > 1)
 const identities = computed(() => allIdentities.value.filter(identity => !identity.admin_only))
 const chosenIdentities = ref<string[]>([])
 watch(identities, (now) => {

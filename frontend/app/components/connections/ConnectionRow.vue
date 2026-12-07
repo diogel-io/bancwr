@@ -16,6 +16,8 @@ const props = defineProps<{
   revokedByName?: string
   /** The identity it signs as (#103), named only when the bunker has several. */
   identityLabel?: string
+  /** The bunker it is on (#151), named only when the console manages several. */
+  bunkerLabel?: string
 }>()
 const emit = defineEmits<{ revoke: [] }>()
 
@@ -145,6 +147,9 @@ function revoke() {
         </template>
         <template v-if="identityLabel">
           · <span data-testid="connection-identity">signs as {{ identityLabel }}</span>
+        </template>
+        <template v-if="bunkerLabel">
+          · <span data-testid="connection-bunker">on {{ bunkerLabel }}</span>
         </template>
       </p>
       <p

@@ -78,6 +78,7 @@ export function useEditTarget(): EditTarget {
 
   const pubkey = identityKey(route.params.pubkey) ?? ''
   const { identities, list } = useIdentities()
+  const bunkers = useBunkers()
   const identity = computed(() => pubkey ? list.value.find(i => i.pubkey === pubkey) : undefined)
   const missing = computed(() => !pubkey || (identities.status.value === 'success' && !identity.value))
   return {
@@ -90,7 +91,8 @@ export function useEditTarget(): EditTarget {
     retry: () => identities.refresh(),
     async withSigner(work) {
       if (!pubkey) return
-      await work(identitySigner(pubkey))
+      // Signed by the bunker that holds the identity (#151), the default one with one bunker.
+      await work(identitySigner(pubkey, undefined, bunkers.base(identity.value?.bunker)))
     },
     reconnecting: prompt.reconnecting,
     reconnected: prompt.reconnected

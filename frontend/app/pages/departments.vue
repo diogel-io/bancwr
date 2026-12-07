@@ -3,7 +3,13 @@
 // members and leads. Administrators see every department and the administrator only identities,
 // listed apart; a lead sees the departments they lead and manages them here. The bunker lists to
 // each only what they may manage, and refuses anything else.
+//
+// With several bunkers (#151), every bunker's departments are listed, each named with its bunker:
+// its members are that bunker's team, whether the member administers it is that bunker's role,
+// and every change goes to it. A bunker whose team can't be read shows its departments with no
+// members, and the others keep working.
 import type { BunkerIdentity, TeamMember } from '#shared/types/bunker'
+import type { OnBunker } from '~/composables/useBunkers'
 import { isForbidden } from '~/utils/access'
 import { bunkerRefusal } from '~/utils/bunker-error'
 import { DEPARTMENT_ERRORS, departmentsOf } from '~/utils/departments'
@@ -15,21 +21,50 @@ const self = computed(() => auth.state.value.status === 'signed-in' ? auth.state
 const { identities, list } = useIdentities()
 const { data: team, error, refresh: refreshTeam } = useFetch<TeamMember[]>('/api/bunker/team', { key: 'departments-team', default: () => [] })
 
+const bunkers = useBunkers()
+const { several: severalBunkers } = bunkers
+/** Whether an identity is on the default bunker, whose team is `team`. */
+const onDefault = (identity: OnBunker<BunkerIdentity>) => bunkers.base(identity.bunker) === '/api/bunker'
+// The other bunkers' teams (#151), by bunker id, for the departments they hold.
+const requestFetch = useRequestFetch()
+const otherBunkers = computed(() => [...new Set(list.value.filter(i => !onDefault(i)).map(i => i.bunker!))])
+const { data: otherTeams, refresh: refreshOtherTeams } = useAsyncData<Record<string, TeamMember[]>>('departments-other-teams', async () => {
+  const read = await Promise.allSettled(otherBunkers.value.map(id => requestFetch<TeamMember[]>(`${bunkers.base(id)}/team`)))
+  return Object.fromEntries(otherBunkers.value.map((id, i) => {
+    const result = read[i]!
+    return [id, result.status === 'fulfilled' ? result.value : []]
+  }))
+}, { default: () => ({}), watch: [otherBunkers] })
+
+function teamOf(identity: OnBunker<BunkerIdentity>): TeamMember[] {
+  return onDefault(identity) ? team.value ?? [] : otherTeams.value[identity.bunker!] ?? []
+}
+
+/** Whether the signed-in member administers the bunker that holds an identity. */
+function administers(identity: OnBunker<BunkerIdentity>): boolean {
+  if (!severalBunkers.value) return administrator.value
+  const role = bunkers.bunkers.value.find(b => b.id === identity.bunker)?.role
+  return role === undefined ? administrator.value : role === 'administrator'
+}
+
 const departments = computed(() => departmentsOf(list.value))
-const adminOnly = computed(() => list.value.filter(identity => identity.admin_only))
+const adminOnly = computed(() => list.value.filter(identity => identity.admin_only && administers(identity)))
 // Whether grants decide who may use the primary (#103, #147), as the bunker holds it: from the
 // first identity beside it or the first lead appointed, for good, even once every grant is gone.
-const grantsMatter = computed(() => list.value.some(identity => identity.grants_matter === true))
+// Each bunker decides for its own identities (#151).
+function grantsMatter(identity: OnBunker<BunkerIdentity>): boolean {
+  return list.value.some(other => other.bunker === identity.bunker && other.grants_matter === true)
+}
 
 const actionError = ref<string>()
 async function refresh() {
-  await Promise.all([identities.refresh(), refreshTeam()])
+  await Promise.all([identities.refresh(), refreshTeam(), refreshOtherTeams()])
 }
 
-async function open(identity: BunkerIdentity) {
+async function open(identity: OnBunker<BunkerIdentity>) {
   actionError.value = undefined
   try {
-    await $fetch(`/api/bunker/identities/${encodeURIComponent(identity.pubkey)}`, { method: 'PATCH', body: { admin_only: false } })
+    await $fetch(`${bunkers.base(identity.bunker)}/identities/${encodeURIComponent(identity.pubkey)}`, { method: 'PATCH', body: { admin_only: false } })
     await refresh()
   } catch (failure) {
     const refusal = bunkerRefusal(failure)
@@ -67,12 +102,12 @@ async function open(identity: BunkerIdentity) {
 
         <DepartmentsDepartmentCard
           v-for="identity in departments"
-          :key="identity.pubkey"
+          :key="`${identity.bunker ?? ''}:${identity.pubkey}`"
           :identity="identity"
-          :team="team ?? []"
-          :administrator="administrator"
+          :team="teamOf(identity)"
+          :administrator="administers(identity)"
           :self="self"
-          :grants-matter="grantsMatter"
+          :grants-matter="grantsMatter(identity)"
           @changed="refresh"
         />
         <p
@@ -84,7 +119,7 @@ async function open(identity: BunkerIdentity) {
         </p>
 
         <UCard
-          v-if="administrator && adminOnly.length"
+          v-if="adminOnly.length"
           data-testid="admin-only-identities"
         >
           <template #header>
@@ -98,11 +133,23 @@ async function open(identity: BunkerIdentity) {
           <ul class="divide-y divide-default">
             <li
               v-for="identity in adminOnly"
-              :key="identity.pubkey"
+              :key="`${identity.bunker ?? ''}:${identity.pubkey}`"
               class="flex flex-wrap items-center justify-between gap-2 py-2"
               :data-admin-only="identity.pubkey"
             >
-              <span class="font-medium">{{ identity.label }}</span>
+              <span class="font-medium">
+                {{ identity.label }}
+                <UBadge
+                  v-if="severalBunkers"
+                  color="neutral"
+                  variant="outline"
+                  class="ml-1"
+                  icon="i-lucide-server"
+                  data-testid="admin-only-bunker"
+                >
+                  {{ bunkers.label(identity.bunker) }}
+                </UBadge>
+              </span>
               <UButton
                 size="xs"
                 variant="ghost"

@@ -779,6 +779,10 @@ pub const NEW_NIP46_SENDERS_PER_HOUR: i64 = 1000;
 pub const MAX_NIP46_HANDLED_EVENTS: i64 = 200_000;
 pub const MAX_NIP46_HANDLED_PER_SENDER: i64 = 40_000;
 
+/// The most live bunker sessions one member keeps (#151): one per console session they hold, so
+/// more than a member uses at once. Starting another ends their oldest.
+pub const MAX_MEMBER_SESSIONS: usize = 20;
+
 /// What `Database::claim_nip46_event` found.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Claim {
@@ -1587,6 +1591,53 @@ impl Database {
         Ok(conn.execute("DELETE FROM nip46_handled_events WHERE created_at < ?1", params![before])?)
     }
 
+    /// Starts a member's bunker session (#151): records the SHA-256 of its token, never the token,
+    /// until `expires_at` (Unix seconds). Expired sessions are dropped first. A member keeps at most
+    /// `MAX_MEMBER_SESSIONS` live sessions: starting another ends their oldest, so a stream of
+    /// sign-ins can't grow the table.
+    pub fn start_member_session(&self, token_hash: &str, pubkey: &str, now: i64, expires_at: i64) -> anyhow::Result<()> {
+        let mut conn = self.conn.lock().map_err(|e| anyhow::anyhow!("Lock error: {}", e))?;
+        let tx = conn.transaction()?;
+        tx.execute("DELETE FROM member_sessions WHERE expires_at < ?1", params![now])?;
+        tx.execute(
+            "DELETE FROM member_sessions WHERE token_hash IN (
+                SELECT token_hash FROM member_sessions WHERE pubkey = ?1
+                ORDER BY created_at DESC, token_hash DESC LIMIT -1 OFFSET ?2
+            )",
+            params![pubkey, (MAX_MEMBER_SESSIONS - 1) as i64],
+        )?;
+        tx.execute(
+            "INSERT INTO member_sessions (token_hash, pubkey, created_at, expires_at) VALUES (?1, ?2, ?3, ?4)",
+            params![token_hash, pubkey, now, expires_at],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// The pubkey a live member session was started for (#151), by the SHA-256 of its token.
+    pub fn member_session_pubkey(&self, token_hash: &str, now: i64) -> anyhow::Result<Option<String>> {
+        let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("Lock error: {}", e))?;
+        Ok(conn
+            .query_row(
+                "SELECT pubkey FROM member_sessions WHERE token_hash = ?1 AND expires_at >= ?2",
+                params![token_hash, now],
+                |row| row.get(0),
+            )
+            .optional()?)
+    }
+
+    /// Ends one member session (#151), by the SHA-256 of its token. Whether there was one.
+    pub fn end_member_session(&self, token_hash: &str) -> anyhow::Result<bool> {
+        let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("Lock error: {}", e))?;
+        Ok(conn.execute("DELETE FROM member_sessions WHERE token_hash = ?1", params![token_hash])? > 0)
+    }
+
+    /// How many member sessions are kept, live or not yet pruned (#151).
+    pub fn member_session_count(&self) -> anyhow::Result<i64> {
+        let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("Lock error: {}", e))?;
+        Ok(conn.query_row("SELECT COUNT(*) FROM member_sessions", [], |row| row.get(0))?)
+    }
+
     /// How many handled NIP-46 request ids are kept (#157).
     pub fn nip46_handled_event_count(&self) -> anyhow::Result<i64> {
         let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("Lock error: {}", e))?;
@@ -1665,6 +1716,8 @@ impl Database {
             connections += c;
             tokens += t;
         }
+        // Members' bunker sessions (#151) from the backup's time end too: everyone signs in again.
+        tx.execute("DELETE FROM member_sessions", [])?;
         audit::record(
             &tx,
             &Audit {

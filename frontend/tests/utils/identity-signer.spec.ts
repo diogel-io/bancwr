@@ -20,6 +20,12 @@ describe('identitySigner', () => {
     expect(signed.content).toBe(template.content)
   })
 
+  it('sends to the bunker that holds the identity, with several bunkers (#151)', async () => {
+    const post = vi.fn(async (_url: string, options: { body: EventTemplate }) => finalizeEvent({ ...options.body }, secret) as SignedEvent)
+    await identitySigner(identity, post, '/api/bunkers/root').signEvent(template)
+    expect(post).toHaveBeenCalledWith(`/api/bunkers/root/identities/${identity}/sign`, { method: 'POST', body: template })
+  })
+
   it('refuses an event signed by another key, or tampered with', async () => {
     const other = generateSecretKey()
     const wrongKey = vi.fn(async () => finalizeEvent({ ...template }, other) as SignedEvent)

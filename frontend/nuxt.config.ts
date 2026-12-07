@@ -7,8 +7,11 @@ export default defineNuxtConfig({
         // bunker's address in the client payload for no reason, and the NUXT_PUBLIC_ prefix it
         // required is what made compose.yaml's variable name look plausible. See #20.
         apiBase: process.env.NUXT_API_BASE || 'http://localhost:3000',
+        // NUXT_BUNKERS (#151): the bunkers this console manages, a JSON list with each one's own
+        // secret file (server/utils/bunkers.ts). Empty: one bunker at apiBase with proxySecret.
+        bunkers: '',
         // NUXT_PROXY_SECRET: shared with the bunker (BANCWR_PROXY_SECRET) to sign who is calling
-        // (#25). Private, like apiBase. Sign-in (#11) makes it required.
+        // (#25). Private, like apiBase. Sign-in (#11) makes it required, unless NUXT_BUNKERS is set.
         proxySecret: '',
         // NUXT_SESSION_PASSWORD: seals the session cookie, 32+ characters (#11).
         sessionPassword: '',

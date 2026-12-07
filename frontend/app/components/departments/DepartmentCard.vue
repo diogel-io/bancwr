@@ -3,14 +3,19 @@
 // existing members and register new signers into it, and remove members; a lead may also step
 // down or leave. Only administrators appoint or remove leads, and mark an identity with no members
 // administrator only. Every change is the bunker's to allow, on every request.
+//
+// With several bunkers (#151), the department is on the bunker that holds its identity: `team` is
+// that bunker's, every change goes to it, and its label is shown beside the identity's.
 import type { BunkerIdentity, DepartmentRole, TeamMember } from '#shared/types/bunker'
+import type { OnBunker } from '~/composables/useBunkers'
 import { bunkerRefusal } from '~/utils/bunker-error'
 import { DEPARTMENT_ERRORS, membersOf } from '~/utils/departments'
 
 const props = defineProps<{
-  identity: BunkerIdentity
+  identity: OnBunker<BunkerIdentity>
+  /** The team of the bunker that holds the identity. */
   team: TeamMember[]
-  /** Whether the signed-in member administers. */
+  /** Whether the signed-in member administers that bunker. */
   administrator: boolean
   /** The signed-in member's key. */
   self: string
@@ -18,6 +23,9 @@ const props = defineProps<{
   grantsMatter: boolean
 }>()
 const emit = defineEmits<{ changed: [] }>()
+const bunkers = useBunkers()
+const { several: severalBunkers } = bunkers
+const base = computed(() => bunkers.base(props.identity.bunker))
 
 const members = computed(() => membersOf(props.identity, props.team))
 const others = computed(() => props.team.filter(m => m.npub && !members.value.some(x => x.member.pubkey === m.pubkey)))
@@ -29,7 +37,7 @@ const newKey = ref('')
 const busy = ref(false)
 const error = ref<string>()
 
-const path = (member: string) => `/api/bunker/identities/${encodeURIComponent(props.identity.pubkey)}/members/${encodeURIComponent(member)}`
+const path = (member: string) => `${base.value}/identities/${encodeURIComponent(props.identity.pubkey)}/members/${encodeURIComponent(member)}`
 
 async function act(work: () => Promise<unknown>) {
   busy.value = true
@@ -62,14 +70,14 @@ const remove = (member: TeamMember) => act(async () => {
   await $fetch(path(member.pubkey), { method: 'DELETE' })
 })
 const register = () => act(async () => {
-  await $fetch('/api/bunker/team', {
+  await $fetch(`${base.value}/team`, {
     method: 'POST',
     body: { name: newName.value.trim(), pubkey: newKey.value.trim(), role: 'signer', identities: [props.identity.pubkey] }
   })
   newName.value = ''
   newKey.value = ''
 })
-const markAdminOnly = () => act(() => $fetch(`/api/bunker/identities/${encodeURIComponent(props.identity.pubkey)}`, { method: 'PATCH', body: { admin_only: true } }))
+const markAdminOnly = () => act(() => $fetch(`${base.value}/identities/${encodeURIComponent(props.identity.pubkey)}`, { method: 'PATCH', body: { admin_only: true } }))
 </script>
 
 <template>
@@ -82,6 +90,16 @@ const markAdminOnly = () => act(() => $fetch(`/api/bunker/identities/${encodeURI
         <div>
           <h2 class="font-semibold">
             {{ identity.label }}
+            <UBadge
+              v-if="severalBunkers"
+              color="neutral"
+              variant="outline"
+              class="ml-1"
+              icon="i-lucide-server"
+              data-testid="department-bunker"
+            >
+              {{ bunkers.label(identity.bunker) }}
+            </UBadge>
             <UBadge
               v-if="identity.is_primary"
               color="neutral"

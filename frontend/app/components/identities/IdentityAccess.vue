@@ -4,12 +4,20 @@
 // disconnects their apps that sign as its identity; making a lead a member keeps them in it.
 // Administrators may sign as every identity, so a department role only labels them. Administrator
 // only identities have no members, and are listed apart.
+//
+// With several bunkers (#151), the team page is the default bunker's, so only that bunker's
+// identities are listed: another bunker has its own team, and the member may not be on it.
 import type { BunkerIdentity, DepartmentRole } from '#shared/types/bunker'
+import type { OnBunker } from '~/composables/useBunkers'
 import { bunkerRefusal } from '~/utils/bunker-error'
-import { DEPARTMENT_ERRORS, departmentsOf, roleIn } from '~/utils/departments'
+import { DEPARTMENT_ERRORS, departmentsOf, onDefaultBunker, roleIn } from '~/utils/departments'
 
 const props = defineProps<{ member: string, administrator: boolean }>()
-const { identities, list, several } = useIdentities()
+const { identities, list: everyBunkers } = useIdentities()
+const bunkers = useBunkers()
+const list = computed(() => onDefaultBunker(everyBunkers.value, bunkers.bunkers.value))
+// More than one identity on this bunker: departments mean something here.
+const several = computed(() => list.value.length > 1)
 const departments = computed(() => departmentsOf(list.value))
 const adminOnly = computed(() => list.value.filter(identity => identity.admin_only))
 const busy = ref<string>()
@@ -28,11 +36,11 @@ function current(identity: BunkerIdentity): Choice {
   return roleIn(identity, props.member) ?? 'none'
 }
 
-async function choose(identity: BunkerIdentity, choice: Choice) {
+async function choose(identity: OnBunker<BunkerIdentity>, choice: Choice) {
   if (choice === current(identity)) return
   busy.value = identity.pubkey
   error.value = undefined
-  const path = `/api/bunker/identities/${encodeURIComponent(identity.pubkey)}/members/${encodeURIComponent(props.member)}`
+  const path = `${bunkers.base(identity.bunker)}/identities/${encodeURIComponent(identity.pubkey)}/members/${encodeURIComponent(props.member)}`
   try {
     await $fetch(path, choice === 'none' ? { method: 'DELETE' } : { method: 'PUT', body: { role: choice } })
   } catch (failure) {

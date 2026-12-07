@@ -38,6 +38,10 @@ services:
         # it times out. Empty is 30.
         - BANCWR_CONSOLE_URL=${NUXT_SITE_ORIGIN:?Set NUXT_SITE_ORIGIN in .env, such as https://bancwr.example}
         - BANCWR_APPROVAL_TIMEOUT_MINUTES=${BANCWR_APPROVAL_TIMEOUT_MINUTES:-}
+        # Member proof (#151): the bunker checks each member's own sign-in, so the proxy secret
+        # alone never claims a member. On unless .env says `off`, which only an older console run
+        # apart from this bunker needs during an upgrade. It uses BANCWR_CONSOLE_URL above.
+        - BANCWR_MEMBER_PROOF=${BANCWR_MEMBER_PROOF:-}
         # Relay delivery checks and the look-back (#157): how often each relay is checked, 60 to
         # 3600 seconds (empty is 180), and how many minutes back a subscription starts, 1 to 60
         # (empty is 10).

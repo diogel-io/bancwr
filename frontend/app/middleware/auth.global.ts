@@ -39,10 +39,13 @@ export default defineNuxtRouteMiddleware(async (to) => {
 
 /** Whether the signed-in member leads any department (#147), as the bunker lists it now. */
 async function leadsADepartment(requestFetch: ReturnType<typeof useRequestFetch>): Promise<boolean> {
-  try {
-    const identities = await requestFetch<BunkerIdentity[]>('/api/bunker/identities')
-    return identities.some(identity => identity.my_role === 'lead')
-  } catch {
-    return false
-  }
+  const { bunkers, ensure, base } = useBunkers()
+  await ensure()
+  // Every bunker that holds the member (#151): a lead on any of them may open the lead's pages.
+  const holding = bunkers.value.filter(b => b.role !== null)
+  const paths = holding.length > 1 ? holding.map(b => `${base(b.id)}/identities`) : ['/api/bunker/identities']
+  const answers = await Promise.all(paths.map(path =>
+    requestFetch<BunkerIdentity[]>(path).catch(() => [] as BunkerIdentity[])
+  ))
+  return answers.flat().some(identity => identity.my_role === 'lead')
 }
