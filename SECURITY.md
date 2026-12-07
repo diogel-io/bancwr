@@ -84,6 +84,8 @@ numbers refer to [the threat model](docs/threat-model.md).
 A change to any of these needs the security review:
 
 - `backend/src/proxy_auth.rs` and `backend/src/server.rs`, which decide who may call each route
+- `backend/src/member_proof.rs` and `backend/src/member_proof_api.rs`, which check a member's own
+  sign-in and start their bunker session (#151)
 - `backend/src/registry.rs` and `backend/src/db.rs`, which hold members, roles, tokens and the audit
   log, `backend/src/audit.rs` and `backend/src/logs_api.rs`, which record, export and prune it, and
   `backend/src/migrations.rs`

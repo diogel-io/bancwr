@@ -1,6 +1,6 @@
 use std::env;
 use std::sync::Mutex;
-use bunker::config::{version_or_default, Config, ConfigError, DEFAULT_VERSION};
+use bunker::config::{member_proof_mode, proxy_secret, version_or_default, Config, ConfigError, MemberProofMode, DEFAULT_MEMBER_PROOF, DEFAULT_VERSION};
 use nostr::prelude::*;
 
 static ENV_MUTEX: Mutex<()> = Mutex::new(());
@@ -169,4 +169,54 @@ fn the_nip46_window_defaults_to_10_minutes_and_must_be_1_to_60() {
     for bad in ["0", "61", "-10", "ten", "2.5"] {
         assert!(nip46_window_minutes(Some(bad.into())).is_err(), "{}", bad);
     }
+}
+
+// Member proof (#151): off by default until the console that sends member sessions ships with it.
+#[test]
+fn member_proof_is_off_by_default_and_takes_required_or_off() {
+    assert_eq!(DEFAULT_MEMBER_PROOF, MemberProofMode::Off);
+    assert_eq!(member_proof_mode(None).unwrap(), DEFAULT_MEMBER_PROOF);
+    assert_eq!(member_proof_mode(Some("  ".into())).unwrap(), DEFAULT_MEMBER_PROOF);
+    assert_eq!(member_proof_mode(Some("required".into())).unwrap(), MemberProofMode::Required);
+    assert_eq!(member_proof_mode(Some(" off ".into())).unwrap(), MemberProofMode::Off);
+    for bad in ["on", "Required", "true", "optional"] {
+        assert!(matches!(member_proof_mode(Some(bad.into())), Err(ConfigError::InvalidMemberProof)), "{bad}");
+    }
+}
+
+#[test]
+fn member_proof_required_needs_the_console_url() {
+    let _lock = ENV_MUTEX.lock().unwrap();
+    env::remove_var("BANCWR_CONSOLE_URL");
+    env::set_var("BANCWR_MEMBER_PROOF", "required");
+    assert!(matches!(Config::load(), Err(ConfigError::MemberProofNeedsConsoleUrl)));
+
+    env::set_var("BANCWR_CONSOLE_URL", "http://localhost:3001");
+    assert_eq!(Config::load().unwrap().member_proof, MemberProofMode::Required);
+
+    env::set_var("BANCWR_MEMBER_PROOF", "sometimes");
+    assert!(matches!(Config::load(), Err(ConfigError::InvalidMemberProof)));
+
+    env::remove_var("BANCWR_MEMBER_PROOF");
+    env::remove_var("BANCWR_CONSOLE_URL");
+    assert_eq!(Config::load().unwrap().member_proof, MemberProofMode::Off);
+}
+
+#[test]
+fn the_proxy_secret_can_come_from_a_file() {
+    let long = "a".repeat(64);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("proxy-secret");
+    std::fs::write(&path, format!("{long}\n")).unwrap();
+    let file = Some(path.to_string_lossy().to_string());
+
+    assert_eq!(proxy_secret(None, file.clone()).unwrap(), Some(long.clone()));
+    assert_eq!(proxy_secret(Some(long.clone()), None).unwrap(), Some(long.clone()));
+    assert_eq!(proxy_secret(None, None).unwrap(), None);
+    assert!(matches!(proxy_secret(Some(long.clone()), file), Err(ConfigError::ProxySecretSetTwice)));
+    let missing = dir.path().join("missing").to_string_lossy().to_string();
+    assert!(matches!(proxy_secret(None, Some(missing)), Err(ConfigError::ProxySecretFileUnreadable(_))));
+
+    std::fs::write(&path, "short").unwrap();
+    assert!(matches!(proxy_secret(None, Some(path.to_string_lossy().to_string())), Err(ConfigError::ProxySecretTooShort)));
 }

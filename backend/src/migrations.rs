@@ -38,6 +38,7 @@ const MIGRATIONS: &[(&str, Migration)] = &[
     ("group identities into departments", departments),
     ("remember handled NIP-46 requests", nip46_handled_events),
     ("ask before refusing ungranted requests", nip46_ask_ungranted),
+    ("keep members' bunker sessions", member_sessions),
 ];
 
 /// The version a fully migrated database is at.
@@ -667,4 +668,23 @@ fn nip46_ask_ungranted(tx: &Transaction) -> anyhow::Result<()> {
         tx,
         &[("nip46_tokens", "ask_ungranted", "INTEGER NOT NULL DEFAULT 0"), ("nip46_connections", "ask_ungranted", "INTEGER NOT NULL DEFAULT 0")],
     )
+}
+
+/// 22. Members' bunker sessions (#151, the several-bunkers ADR): with `BANCWR_MEMBER_PROOF=required`
+///     a member reaches this bunker only with a session it started after checking their own
+///     sign-in. Kept here so a restart doesn't sign members out. The SHA-256 of each token, never
+///     the token, with the member's pubkey and when it expires (Unix seconds). `IF NOT EXISTS`, so a
+///     database whose version was rewound re-runs this cleanly.
+fn member_sessions(tx: &Transaction) -> anyhow::Result<()> {
+    tx.execute_batch(
+        "CREATE TABLE IF NOT EXISTS member_sessions (
+            token_hash TEXT PRIMARY KEY,
+            pubkey TEXT NOT NULL,
+            created_at INTEGER NOT NULL,
+            expires_at INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_member_sessions_pubkey ON member_sessions (pubkey);
+        CREATE INDEX IF NOT EXISTS idx_member_sessions_expires_at ON member_sessions (expires_at);",
+    )?;
+    Ok(())
 }

@@ -233,6 +233,9 @@ pub enum Access {
     /// and the department routes (#147), whose handlers allow administrators and the leads of the
     /// department a request names, read from the database on every request.
     Signer,
+    /// The service identity only: starting a member's bunker session from their own sign-in
+    /// (#151, `member_proof_api`), which the console asks for before the member has one.
+    Service,
 }
 
 impl Access {
@@ -242,11 +245,12 @@ impl Access {
             Access::Administrator | Access::AdministratorOrService => role == Role::Administrator,
             // Both roles sign (#143).
             Access::Signer => true,
+            Access::Service => false,
         }
     }
 
     fn allows_service(self) -> bool {
-        matches!(self, Access::Health | Access::AdministratorOrService)
+        matches!(self, Access::Health | Access::AdministratorOrService | Access::Service)
     }
 }
 
@@ -264,6 +268,9 @@ pub struct Guard {
     pub access: Access,
     /// Shared by every group's guard, so a nonce used on one route is refused on all of them.
     pub nonces: Arc<Nonces>,
+    /// With `BANCWR_MEMBER_PROOF=required` (#151): a member identity also needs a live bunker
+    /// session started for that pubkey from the member's own sign-in. None: the HMAC decides.
+    pub member_proof: Option<Arc<crate::member_proof::MemberProof>>,
 }
 
 fn refuse(status: StatusCode, body: serde_json::Value) -> Response {
@@ -276,6 +283,8 @@ fn refuse(status: StatusCode, body: serde_json::Value) -> Response {
 /// `payload_too_large` for a body over [`MAX_BODY_BYTES`]; 403 `not_registered` for a key not in
 /// the vault; 403 `forbidden` for a role (or the service identity) the group does not allow.
 /// The role is read from the vault on every request, so a removed member loses access at once.
+/// With member proof (#151), 401 `member_proof_required` for a member identity whose request
+/// carries no live bunker session started for that same pubkey.
 pub async fn guard(State(guard): State<Guard>, request: Request, next: Next) -> Response {
     // The signature covers the body, so it is read here and handed on to the route afterwards.
     let (parts, body) = request.into_parts();
@@ -298,6 +307,22 @@ pub async fn guard(State(guard): State<Guard>, request: Request, next: Next) -> 
         Ok(verified) => verified.identity,
         Err(e) => return refuse(StatusCode::UNAUTHORIZED, json!({ "error": "not_authenticated", "reason": e.reason() })),
     };
+
+    // The HMAC says the console sent this; the session says the member signed in to this bunker
+    // themselves (#151). Without it, a console holding the secret could claim anyone (T6).
+    if identity != SERVICE_IDENTITY {
+        if let Some(proof) = &guard.member_proof {
+            let token = header(crate::member_proof::SESSION_HEADER).unwrap_or_default();
+            match proof.session_pubkey(token, now) {
+                Ok(Some(pubkey)) if pubkey == identity => {}
+                Ok(_) => return refuse(StatusCode::UNAUTHORIZED, json!({ "error": "not_authenticated", "reason": "member_proof_required" })),
+                Err(e) => {
+                    tracing::error!("Failed to look up a member session: {}", e);
+                    return refuse(StatusCode::INTERNAL_SERVER_ERROR, json!({ "error": "database_error" }));
+                }
+            }
+        }
+    }
 
     let caller = if identity == SERVICE_IDENTITY {
         if !guard.access.allows_service() {

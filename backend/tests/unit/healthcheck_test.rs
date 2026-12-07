@@ -52,6 +52,7 @@ async fn the_real_health_route_passes() {
         console_url: None,
         relay_check_seconds: bunker::config::DEFAULT_RELAY_CHECK_SECONDS,
         nip46_window_minutes: bunker::config::DEFAULT_NIP46_WINDOW_MINUTES,
+        member_proof: bunker::config::MemberProofMode::Off,
     };
     let state = bunker::state::AppState::new(
         bunker::signer::Signer::new(keys.secret_key().clone()),
@@ -91,6 +92,7 @@ async fn the_real_locked_router_fails_the_probe_with_its_reason() {
         version: "0.0.0".to_string(),
         nip46_enabled: false,
         db,
+        member_proof: None,
     };
     let port = serve(bunker::server::create_locked_router(state, Some("s".repeat(32)))).await;
     let error = probe(port).await.unwrap_err();

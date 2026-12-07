@@ -1,6 +1,7 @@
 use bunker::backup;
 use bunker::bunker_relays::{self, EffectiveRelays, RelaySource};
-use bunker::config::Config;
+use bunker::config::{Config, MemberProofMode};
+use bunker::member_proof::MemberProof;
 use bunker::db::{Database, SeedOutcome};
 use bunker::key_store::{self, Unlock};
 use bunker::relay::RelayClient;
@@ -378,7 +379,15 @@ async fn serve() -> anyhow::Result<()> {
                 pubkey: public_key.and_then(|key| key.to_bech32().ok()).unwrap_or_default(),
                 version: config.version.clone(),
                 nip46_enabled: config.nip46_enabled,
+                member_proof: None,
                 db: std::sync::Arc::new(db),
+            };
+            let state = match (config.member_proof, &config.console_url) {
+                (MemberProofMode::Required, Some(console_url)) => LockedState {
+                    member_proof: Some(std::sync::Arc::new(MemberProof::new(console_url, state.db.clone()))),
+                    ..state
+                },
+                _ => state,
             };
             info!("HTTP API listening, locked, on http://{}", addr);
             let app = create_locked_router(state, config.proxy_secret.clone());
@@ -394,7 +403,15 @@ async fn serve() -> anyhow::Result<()> {
         info!("Identity decrypted. Public key: {}", other.public_key_bech32());
     }
 
-    let state = AppState::with_identities(signer.clone(), others, db, config.clone());
+    let mut state = AppState::with_identities(signer.clone(), others, db, config.clone());
+    // Member proof (#151): each member reaches this bunker only after their own sign-in to it.
+    // `Config::load` has already refused `required` without BANCWR_CONSOLE_URL.
+    if let (MemberProofMode::Required, Some(console_url)) = (config.member_proof, &config.console_url) {
+        state = state.with_member_proof(console_url);
+        info!("Member proof is required: a member reaches this bunker only with a session from their own sign-in");
+    } else {
+        info!("Member proof is off: the console's proxy secret alone decides who is calling");
+    }
 
     // The log retention policy (#96) and connection lifetimes (#98): applied at start, then hourly.
     // Unset keeps everything. An expired connection is refused on its next request regardless;

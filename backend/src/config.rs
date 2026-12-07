@@ -19,6 +19,14 @@ pub enum ConfigError {
     InvalidRelayCheck,
     #[error("BANCWR_NIP46_WINDOW_MINUTES must be a whole number of minutes from 1 to 60")]
     InvalidNip46Window,
+    #[error("BANCWR_MEMBER_PROOF must be `required` or `off`")]
+    InvalidMemberProof,
+    #[error("BANCWR_MEMBER_PROOF=required needs BANCWR_CONSOLE_URL, the console's origin, to check each member's sign-in; set it, or set BANCWR_MEMBER_PROOF=off")]
+    MemberProofNeedsConsoleUrl,
+    #[error("set BANCWR_PROXY_SECRET or BANCWR_PROXY_SECRET_FILE, not both")]
+    ProxySecretSetTwice,
+    #[error("could not read the file BANCWR_PROXY_SECRET_FILE names: {0}")]
+    ProxySecretFileUnreadable(String),
 }
 
 /// How long a request waiting for approval (#102) waits, by default and at most.
@@ -76,6 +84,52 @@ pub fn console_url(value: Option<String>) -> Result<Option<String>, ConfigError>
     if ok { Ok(Some(v)) } else { Err(ConfigError::InvalidConsoleUrl) }
 }
 
+/// BANCWR_MEMBER_PROOF (#151): whether a member identity on `/api/bunker/*` also needs a bunker
+/// session started from the member's own sign-in (`member_proof`), or the console's HMAC alone
+/// decides, as before.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MemberProofMode {
+    Required,
+    Off,
+}
+
+/// The default while the console in this release sends no member session. The several-bunkers ADR
+/// makes `required` the default once the console starts member sessions (#151, the console's PR).
+pub const DEFAULT_MEMBER_PROOF: MemberProofMode = MemberProofMode::Off;
+
+/// BANCWR_MEMBER_PROOF: unset or blank is the default, otherwise `required` or `off`. Anything else
+/// stops the bunker at start, so a typo never leaves member proof off unnoticed.
+pub fn member_proof_mode(value: Option<String>) -> Result<MemberProofMode, ConfigError> {
+    match value.map(|v| v.trim().to_string()).filter(|v| !v.is_empty()).as_deref() {
+        None => Ok(DEFAULT_MEMBER_PROOF),
+        Some("required") => Ok(MemberProofMode::Required),
+        Some("off") => Ok(MemberProofMode::Off),
+        Some(_) => Err(ConfigError::InvalidMemberProof),
+    }
+}
+
+/// The proxy secret from BANCWR_PROXY_SECRET, or from the file BANCWR_PROXY_SECRET_FILE names
+/// (#151), so each bunker's secret can be a secret file of its own. Both set is refused, so it is
+/// never unclear which one is in force. Surrounding whitespace is dropped; a blank value is none.
+/// At least 32 characters.
+pub fn proxy_secret(value: Option<String>, file: Option<String>) -> Result<Option<String>, ConfigError> {
+    let value = value.map(|v| v.trim().to_string()).filter(|v| !v.is_empty());
+    let file = file.map(|f| f.trim().to_string()).filter(|f| !f.is_empty());
+    let secret = match (value, file) {
+        (Some(_), Some(_)) => return Err(ConfigError::ProxySecretSetTwice),
+        (Some(value), None) => Some(value),
+        (None, Some(path)) => {
+            let read = std::fs::read_to_string(&path).map_err(|e| ConfigError::ProxySecretFileUnreadable(format!("{}: {}", path, e)))?;
+            Some(read.trim().to_string()).filter(|v| !v.is_empty())
+        }
+        (None, None) => None,
+    };
+    match secret {
+        Some(secret) if secret.len() < 32 => Err(ConfigError::ProxySecretTooShort),
+        other => Ok(other),
+    }
+}
+
 /// The version reported when BANCWR_VERSION is unset or blank, as under `cargo run`. Matches the
 /// `ARG BANCWR_VERSION` default in the Dockerfile.
 pub const DEFAULT_VERSION: &str = "0.0.0";
@@ -104,9 +158,10 @@ pub struct Config {
     /// BANCWR_ADMIN_PUBKEY as canonical hex: the first administrator, seeded when there is none
     /// (#24). Never the bunker's own key: `check_admin_pubkey` once the key's public key is known.
     pub admin_pubkey: Option<String>,
-    /// BANCWR_PROXY_SECRET: shared with the frontend (NUXT_PROXY_SECRET) to sign the caller's
-    /// identity on /api/bunker/* (#25). Required to start (#11, `require_proxy_secret`); optional
-    /// here only so tests can build the router without it.
+    /// BANCWR_PROXY_SECRET, or the file BANCWR_PROXY_SECRET_FILE names (#151): shared with the
+    /// frontend (NUXT_PROXY_SECRET) to sign the caller's identity on /api/bunker/* (#25). Required
+    /// to start (#11, `require_proxy_secret`); optional here only so tests can build the router
+    /// without it.
     pub proxy_secret: Option<String>,
     /// BANCWR_APPROVAL_TIMEOUT_MINUTES (#102): how long a request held for approval waits.
     pub approval_timeout_minutes: u32,
@@ -118,6 +173,9 @@ pub struct Config {
     /// BANCWR_NIP46_WINDOW_MINUTES (#157): how far back a NIP-46 subscription starts, and the
     /// oldest `created_at` a request may have.
     pub nip46_window_minutes: u32,
+    /// BANCWR_MEMBER_PROOF (#151): whether a member also needs a bunker session from their own
+    /// sign-in. `Required` needs `console_url` (`check_member_proof`).
+    pub member_proof: MemberProofMode,
 }
 
 impl Config {
@@ -150,23 +208,15 @@ impl Config {
             _ => None,
         };
 
-        let proxy_secret = match env::var("BANCWR_PROXY_SECRET") {
-            Ok(value) if !value.trim().is_empty() => {
-                let value = value.trim().to_string();
-                if value.len() < 32 {
-                    return Err(ConfigError::ProxySecretTooShort);
-                }
-                Some(value)
-            }
-            _ => None,
-        };
+        let proxy_secret = proxy_secret(env::var("BANCWR_PROXY_SECRET").ok(), env::var("BANCWR_PROXY_SECRET_FILE").ok())?;
 
         let approval_timeout_minutes = approval_timeout_minutes(env::var("BANCWR_APPROVAL_TIMEOUT_MINUTES").ok())?;
         let console_url = console_url(env::var("BANCWR_CONSOLE_URL").ok())?;
         let relay_check_seconds = relay_check_seconds(env::var("BANCWR_RELAY_CHECK_SECONDS").ok())?;
         let nip46_window_minutes = nip46_window_minutes(env::var("BANCWR_NIP46_WINDOW_MINUTES").ok())?;
+        let member_proof = member_proof_mode(env::var("BANCWR_MEMBER_PROOF").ok())?;
 
-        Ok(Config {
+        let config = Config {
             port,
             db_path,
             relay_urls,
@@ -178,7 +228,10 @@ impl Config {
             console_url,
             relay_check_seconds,
             nip46_window_minutes,
-        })
+            member_proof,
+        };
+        config.check_member_proof()?;
+        Ok(config)
     }
 }
 
@@ -189,6 +242,15 @@ impl Config {
         match self.proxy_secret {
             Some(_) => Ok(()),
             None => Err(ConfigError::MissingProxySecret),
+        }
+    }
+
+    /// Member proof checks that each sign-in event was signed for this console's login URL, so it
+    /// cannot run without BANCWR_CONSOLE_URL (#151).
+    pub fn check_member_proof(&self) -> Result<(), ConfigError> {
+        match (self.member_proof, &self.console_url) {
+            (MemberProofMode::Required, None) => Err(ConfigError::MemberProofNeedsConsoleUrl),
+            _ => Ok(()),
         }
     }
 
