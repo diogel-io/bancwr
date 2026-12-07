@@ -160,6 +160,21 @@ fn a_request_is_held_once_under_its_request_id_on_its_connection() {
 }
 
 #[test]
+fn a_request_taken_for_a_decision_is_restored_even_if_a_copy_was_held_meanwhile() {
+    let queue = ApprovalQueue::new();
+    let first = pending(&connection("c1", "m1"), Duration::zero(), Duration::minutes(30));
+    queue.hold(first.clone()).unwrap();
+    let taken = queue.take(first.id).unwrap();
+    // While it is out for a decision, a copy arrives and is held.
+    let copy = resend(&first);
+    queue.hold(copy.clone()).unwrap();
+    // The decision could not be recorded: the original goes back, and still waits.
+    assert!(queue.restore(taken).is_ok());
+    assert!(queue.get(first.id).is_some());
+    assert!(queue.get(copy.id).is_some());
+}
+
+#[test]
 fn the_waiting_lookup_is_per_connection_and_client() {
     let queue = ApprovalQueue::new();
     let first = pending(&connection("c1", "m1"), Duration::zero(), Duration::minutes(30));

@@ -223,6 +223,21 @@ impl ApprovalQueue {
         Ok(())
     }
 
+    /// Returns `pending`, taken for a decision that could not be recorded, so it still waits. A copy
+    /// held under its request id meanwhile (#155), while it was out of the queue, doesn't stop it:
+    /// it was waiting first. Only the bounds do.
+    pub fn restore(&self, pending: Pending) -> Result<(), HoldRefused> {
+        let mut queue = self.lock();
+        if queue.len() >= MAX_PENDING {
+            return Err(HoldRefused::Bunker);
+        }
+        if queue.values().filter(|p| p.connection.id == pending.connection.id).count() >= MAX_PENDING_PER_CONNECTION {
+            return Err(HoldRefused::Connection);
+        }
+        queue.insert(pending.id, pending);
+        Ok(())
+    }
+
     /// The request waiting on `connection_id` from `client_pubkey` under `request_id`, if any, and
     /// whether `request_digest` is its digest (#155).
     pub fn waiting(&self, connection_id: &str, client_pubkey: &PublicKey, request_id: &str, request_digest: &str) -> Option<Waiting> {

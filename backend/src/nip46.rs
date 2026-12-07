@@ -917,7 +917,7 @@ impl Nip46Handler {
 
     /// Returns a request taken for a decision that could not be recorded, so it still waits.
     fn put_back(&self, pending: Pending) {
-        if let Err(refused) = self.approvals.hold(pending) {
+        if let Err(refused) = self.approvals.restore(pending) {
             warn!("An approval could not be put back in the queue: {:?}", refused);
         }
     }
