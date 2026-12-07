@@ -78,6 +78,29 @@ test('a note that needs approval waits on the Approvals page and is signed once 
   await app.close()
 })
 
+test('a note with hidden characters shows them as markers, and approving signs the content exactly as sent (#156)', async ({ page }) => {
+  const uri = await issueGated(page, 'e2e hidden characters')
+  const url = new URL(uri)
+  const app = BunkerSigner.fromBunker(generateSecretKey(), { pubkey: url.hostname, relays: [relay], secret: url.searchParams.get('secret') }, { onauth: () => {} })
+  await within(app.connect())
+
+  const content = 'e2e: invoice‮fdp.exe​'
+  const signing = app.signEvent(note(content))
+  await page.goto('/approvals')
+  const card = page.locator('[data-approval]').filter({ hasText: 'e2e: invoice' })
+  await expect(card).toBeVisible({ timeout: 15_000 })
+  await expect(card.getByTestId('approval-hidden-warning')).toContainText('This request contains 2 hidden characters.')
+  await expect(card.getByTestId('approval-content')).toHaveText('e2e: invoice[U+202E]fdp.exe[U+200B]')
+  const eventId = (await card.getByTestId('approval-event-id').textContent())!.trim()
+
+  await card.getByTestId('approval-approve').click()
+  const signed = await within(signing)
+  expect(signed.id).toBe(eventId)
+  expect(signed.content).toBe(content)
+  await within(app.logout())
+  await app.close()
+})
+
 test('a rejected note is not signed, and the app is given the note (#102)', async ({ page }) => {
   const uri = await issueGated(page, 'e2e approval rejected')
   const url = new URL(uri)
