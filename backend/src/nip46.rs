@@ -33,7 +33,7 @@
 //! call the peer check above, and for a kind 27235 login the console check
 //! (`ungranted_login_may_be_held`). An approver approves once, approves always (adding the kind or
 //! method to that connection only), or rejects.
-use crate::approvals::{self, ApprovalQueue, Held, Pending, QueueFull, Scheme};
+use crate::approvals::{self, ApprovalQueue, Held, HoldRefused, Pending, Scheme};
 use crate::audit::action;
 use crate::db::{ClientMetadata, Database, Nip46Connection, RedeemRefusal};
 use crate::rate_limit::{self, Decision, RateLimiter};
@@ -50,7 +50,7 @@ use uuid::Uuid;
 use tracing::{info, warn};
 
 /// NIP-46 JSON-RPC request
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct Nip46Request {
     pub id: String,
     pub method: String,
@@ -150,6 +150,9 @@ pub enum Nip46Outcome {
     /// Held for approval (#102): send `notice`, the auth challenge, when there is one. The real
     /// answer comes later, as a `Reply`.
     Held { pending_id: Uuid, notice: Option<Nip46Response> },
+    /// A copy of a request already held for approval (#155): send nothing. The request it copies
+    /// is answered once, when it is decided.
+    AlreadyHeld { pending_id: Uuid },
 }
 
 /// An answer to send later (#102), to `client_pubkey`, encrypted as its request was.
@@ -386,6 +389,8 @@ impl Nip46Handler {
         match self.handle(request, client_pubkey, Scheme::Nip44).await {
             Nip46Outcome::Reply(response) => response,
             Nip46Outcome::Held { pending_id, notice } => notice.unwrap_or_else(|| Nip46Response::auth_url(id, format!("/approvals/{}", pending_id))),
+            // Nothing is sent for it: an auth challenge with no address stands for that here.
+            Nip46Outcome::AlreadyHeld { .. } => Nip46Response::auth_url(id, String::new()),
         }
     }
 
@@ -437,6 +442,12 @@ impl Nip46Handler {
         // An app connected to one identity is not connected to another (#103).
         if connection.identity_pubkey != identity {
             return Nip46Outcome::Reply(Nip46Response::err(request.id, NOT_CONNECTED));
+        }
+
+        // A request that reuses the id of one waiting for approval (#155) is checked before the
+        // rate limit, so a resend doesn't count against the app.
+        if let Some(outcome) = self.already_waiting(&request, &client_pubkey, &connection) {
+            return outcome;
         }
 
         if let Some(refusal) = self.rate_limit_refusal(&request, &connection) {
@@ -584,6 +595,28 @@ impl Nip46Handler {
         Ok(unsigned_event)
     }
 
+    /// What becomes of a request whose id is that of a request waiting for approval on its
+    /// connection (#155): nothing, when it is the same request resent, or a refusal, when it is
+    /// another. None when no request waits under its id.
+    fn already_waiting(&self, request: &Nip46Request, client_pubkey: &PublicKey, connection: &Nip46Connection) -> Option<Nip46Outcome> {
+        let digest = approvals::request_digest(&request.method, &request.params);
+        let waiting = self.approvals.waiting(&connection.id, client_pubkey, &request.id, &digest)?;
+        Some(self.answer_waiting(request.id.clone(), connection, waiting.pending_id, waiting.same))
+    }
+
+    fn answer_waiting(&self, request_id: String, connection: &Nip46Connection, pending_id: Uuid, same: bool) -> Nip46Outcome {
+        if same {
+            info!("NIP-46 connection {} resent request {}, already held for approval as {}; nothing more is held or sent", connection.id, request_id, pending_id);
+            Nip46Outcome::AlreadyHeld { pending_id }
+        } else {
+            warn!(
+                "NIP-46 connection {} reused the id of request {}, held for approval as {}, for another request; refused, and the waiting request is unchanged",
+                connection.id, request_id, pending_id
+            );
+            Nip46Outcome::Reply(Nip46Response::err(request_id, approvals::ALREADY_WAITING))
+        }
+    }
+
     /// Parks a `sign_event` or an encryption call for approval (#102, #163), recording it first: if
     /// that fails, or the queue is full, it is refused and nothing waits.
     fn hold(&self, request: Nip46Request, client_pubkey: PublicKey, connection: &Nip46Connection, scheme: Scheme, held: Held, ungranted: bool) -> Nip46Outcome {
@@ -592,6 +625,7 @@ impl Nip46Handler {
         let pending = Pending {
             id: Uuid::new_v4(),
             request_id: request.id.clone(),
+            request_digest: approvals::request_digest(&request.method, &request.params),
             client_pubkey,
             scheme,
             connection: connection.clone(),
@@ -601,12 +635,17 @@ impl Nip46Handler {
             expires_at: now + settings.timeout,
         };
         let (pending_id, detail, what) = (pending.id, pending.audit_detail(), pending.describe());
-        if let Err(full) = self.approvals.hold(pending) {
-            warn!("NIP-46 connection {} asked to {}, but {} too many requests are waiting", connection.id, what, match full {
-                QueueFull::Connection => "it has",
-                QueueFull::Bunker => "the bunker has",
-            });
-            return Nip46Outcome::Reply(Nip46Response::err(request.id, approvals::QUEUE_FULL));
+        match self.approvals.hold(pending) {
+            Ok(()) => {}
+            // A copy that arrived alongside it was held first (#155).
+            Err(HoldRefused::Waiting { pending_id, same }) => return self.answer_waiting(request.id, connection, pending_id, same),
+            Err(full) => {
+                warn!("NIP-46 connection {} asked to {}, but {} too many requests are waiting", connection.id, what, match full {
+                    HoldRefused::Connection => "it has",
+                    _ => "the bunker has",
+                });
+                return Nip46Outcome::Reply(Nip46Response::err(request.id, approvals::QUEUE_FULL));
+            }
         }
         if let Err(e) = self.db.record_approval(action::APPROVAL_REQUESTED, connection, None, detail, now) {
             warn!("Failed to record a request for approval from {}, so it is refused: {}", connection.client_pubkey, e);
@@ -878,8 +917,8 @@ impl Nip46Handler {
 
     /// Returns a request taken for a decision that could not be recorded, so it still waits.
     fn put_back(&self, pending: Pending) {
-        if self.approvals.hold(pending).is_err() {
-            warn!("An approval could not be put back in the queue, which is full");
+        if let Err(refused) = self.approvals.hold(pending) {
+            warn!("An approval could not be put back in the queue: {:?}", refused);
         }
     }
 }

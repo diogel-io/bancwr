@@ -4,7 +4,7 @@
 // audit event each decrypt leaves before it happens.
 use bunker::db::{Database, TokenOptions};
 use bunker::rate_limit::RateLimit;
-use bunker::approvals::Scheme;
+use bunker::approvals::{Scheme, ALREADY_WAITING};
 use bunker::nip46::{hash_secret, sign_permission, ApprovalError, ApprovalScope, Nip46Handler, Nip46Outcome, Nip46Request, Nip46Response, ENCRYPTION_METHODS, EXPIRED, NOT_CONNECTED, TOKEN_USED_UP, TOO_MANY_NEW_SENDERS};
 use bunker::registry::Role;
 use bunker::signer::Signer;
@@ -52,8 +52,12 @@ fn issue_perms(s: &Setup, perms: &[String], hours: i64) -> String {
     secret
 }
 
+/// A request under a fresh id, as an app sends each one: a request sent again under the same id
+/// while the first waits for approval is a resend (#155).
 fn request(method: &str, params: Vec<String>) -> Nip46Request {
-    Nip46Request { id: format!("{}-id", method), method: method.to_string(), params }
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    Nip46Request { id: format!("{}-{}", method, n), method: method.to_string(), params }
 }
 
 async fn connect(s: &Setup, client: &Keys, params: Vec<String>) -> Nip46Response {
@@ -881,10 +885,12 @@ async fn the_auth_challenge_points_at_the_console_when_its_address_is_known() {
     s.handler.configure_approvals(Duration::minutes(30), Some("https://bancwr.example".to_string()));
     let client = connected_gated(&s, &[1]).await;
     let unsigned = EventBuilder::new(Kind::TextNote, "x").build(client.public_key());
-    let outcome = s.handler.handle(request("sign_event", vec![serde_json::to_string(&unsigned).unwrap()]), client.public_key(), Scheme::Nip04).await;
+    let asked = request("sign_event", vec![serde_json::to_string(&unsigned).unwrap()]);
+    let asked_id = asked.id.clone();
+    let outcome = s.handler.handle(asked, client.public_key(), Scheme::Nip04).await;
     let Nip46Outcome::Held { pending_id, notice } = outcome else { panic!("held") };
     let notice = notice.expect("an auth challenge");
-    assert_eq!(notice.id, "sign_event-id");
+    assert_eq!(notice.id, asked_id);
     assert_eq!(notice.error, Some(format!("https://bancwr.example/approvals/{}", pending_id)));
     assert_eq!(s.handler.pending_approvals(None)[0].scheme, Scheme::Nip04, "answered later as it came");
 
@@ -903,7 +909,7 @@ async fn approving_signs_exactly_the_event_previewed_and_records_who() {
 
     let reply = s.handler.approve(pending.id, &pending.binding(), Some(ADMIN), Some("Looks good")).await.unwrap();
     assert_eq!(reply.client_pubkey, client.public_key());
-    assert_eq!(reply.response.id, "sign_event-id");
+    assert_eq!(reply.response.id, pending.request_id);
     let event: Event = serde_json::from_str(reply.response.result.as_deref().expect("signed")).unwrap();
     assert_eq!(event.id.to_hex(), pending.binding());
     assert_eq!(event.pubkey, s.bunker.public_key());
@@ -1151,7 +1157,7 @@ async fn approve_always_grants_the_connection_only_and_settles_its_other_request
     let first = s.handler.pending_approvals(None).into_iter().find(|p| p.connection.id == connection.id && p.kind() == Some(0)).unwrap();
 
     let approved = s.handler.approve_with(first.id, &first.binding(), ApprovalScope::Always, Some(ADMIN), None).await.unwrap();
-    assert_eq!(approved.reply.response.id, "sign_event-id");
+    assert_eq!(approved.reply.response.id, first.request_id);
     assert!(approved.reply.response.result.is_some());
     assert_eq!(approved.settled.len(), 2, "the connection's other kind 0 requests");
     assert!(approved.settled.iter().all(|r| r.response.result.as_deref().is_some_and(|e| e.contains("\"sig\""))));
@@ -1371,4 +1377,99 @@ async fn ask_ungranted_is_recorded_on_the_token_and_connection_and_copied_to_the
     connected_gated(&s, &[]).await;
     let issued: Vec<String> = s.db.audit_events().unwrap().into_iter().filter(|e| e.action == "token_issued").filter_map(|e| e.detail).collect();
     assert_eq!(issued.iter().filter(|d| d.contains("ask_ungranted")).count(), 1);
+}
+
+/// A `sign_event` for kind 1 under `id`, for resending.
+fn sign_request(client: &Keys, id: &str, content: &str) -> Nip46Request {
+    let unsigned = EventBuilder::new(Kind::TextNote, content).build(client.public_key());
+    Nip46Request { id: id.to_string(), method: "sign_event".to_string(), params: vec![serde_json::to_string(&unsigned).unwrap()] }
+}
+
+#[tokio::test]
+async fn a_resent_request_is_held_once_and_answered_once() {
+    let s = setup();
+    s.handler.configure_approvals(Duration::minutes(30), Some("https://bancwr.example".to_string()));
+    let client = connected_gated(&s, &[1]).await;
+    let asked = sign_request(&client, "resent-1", "hello");
+    let Nip46Outcome::Held { pending_id, notice: Some(_) } = s.handler.handle(asked.clone(), client.public_key(), Scheme::Nip44).await else { panic!("held") };
+
+    // The app sends it again, as a fresh event: nothing more is held, recorded or sent.
+    for _ in 0..2 {
+        assert!(matches!(s.handler.handle(asked.clone(), client.public_key(), Scheme::Nip44).await, Nip46Outcome::AlreadyHeld { pending_id: p } if p == pending_id));
+    }
+    assert_eq!(s.handler.approvals_pending(), 1);
+    assert_eq!(s.handler.pending_approvals(None).len(), 1, "listed once");
+    assert_eq!(approval_events(&s).iter().filter(|e| e.action == "approval_requested").count(), 1);
+
+    // Approving it signs once, with one answer under its request id.
+    let pending = s.handler.pending_approvals(None).remove(0);
+    let reply = s.handler.approve(pending.id, &pending.binding(), Some(ADMIN), None).await.unwrap();
+    assert_eq!(reply.response.id, "resent-1");
+    assert!(reply.response.result.is_some());
+    assert_eq!(s.db.signature_count().unwrap(), 1);
+    assert!(s.handler.pending_approvals(None).is_empty());
+}
+
+#[tokio::test]
+async fn another_request_under_a_waiting_requests_id_is_refused_and_it_still_waits() {
+    let s = setup();
+    let client = connected_gated(&s, &[1]).await;
+    s.handler.handle(sign_request(&client, "reused-1", "hello"), client.public_key(), Scheme::Nip44).await;
+    let before = s.handler.pending_approvals(None).remove(0);
+
+    let refused = s.handler.handle_request(sign_request(&client, "reused-1", "something else"), client.public_key()).await;
+    assert_eq!(refused.id, "reused-1");
+    assert_eq!(refused.error.as_deref(), Some(ALREADY_WAITING));
+    assert_eq!(refused.result, None);
+
+    let after = s.handler.pending_approvals(None);
+    assert_eq!(after.len(), 1);
+    assert_eq!((after[0].id, after[0].binding(), after[0].expires_at), (before.id, before.binding(), before.expires_at), "unchanged");
+    assert_eq!(after[0].event().unwrap().content, "hello");
+    assert_eq!(approval_events(&s).iter().filter(|e| e.action == "approval_requested").count(), 1);
+    assert_eq!(s.db.signature_count().unwrap(), 0);
+}
+
+#[tokio::test]
+async fn a_resent_ungranted_encryption_call_is_held_once() {
+    let s = setup();
+    let client = connected_asking(&s, &[], &[]).await;
+    let friend = Keys::generate();
+    let asked = Nip46Request { id: "crypto-1".to_string(), method: "nip44_encrypt".to_string(), params: vec![friend.public_key().to_hex(), "hi".to_string()] };
+    assert!(matches!(s.handler.handle(asked.clone(), client.public_key(), Scheme::Nip44).await, Nip46Outcome::Held { .. }));
+    assert!(matches!(s.handler.handle(asked.clone(), client.public_key(), Scheme::Nip44).await, Nip46Outcome::AlreadyHeld { .. }));
+    assert_eq!(s.handler.approvals_pending(), 1);
+    assert_eq!(approval_events(&s).iter().filter(|e| e.action == "approval_requested").count(), 1);
+
+    let other = Nip46Request { params: vec![friend.public_key().to_hex(), "bye".to_string()], ..asked };
+    assert_eq!(s.handler.handle_request(other, client.public_key()).await.error.as_deref(), Some(ALREADY_WAITING));
+    assert_eq!(s.handler.approvals_pending(), 1);
+}
+
+#[tokio::test]
+async fn a_request_resent_after_it_was_decided_is_a_new_request() {
+    let s = setup();
+    let client = connected_gated(&s, &[1]).await;
+    let asked = sign_request(&client, "again-1", "hello");
+    s.handler.handle(asked.clone(), client.public_key(), Scheme::Nip44).await;
+    let first = s.handler.pending_approvals(None).remove(0);
+    s.handler.reject(first.id, Some(ADMIN), None).unwrap();
+
+    let Nip46Outcome::Held { pending_id, .. } = s.handler.handle(asked, client.public_key(), Scheme::Nip44).await else { panic!("held again") };
+    assert_ne!(pending_id, first.id);
+    assert_eq!(approval_events(&s).iter().filter(|e| e.action == "approval_requested").count(), 2);
+}
+
+#[tokio::test]
+async fn a_resend_does_not_count_against_the_rate_limit() {
+    let s = setup();
+    let gated = connected_gated_with(&s, &[1], Some(TIGHT)).await;
+    let asked = sign_request(&gated, "limited-1", "hello");
+    assert!(matches!(s.handler.handle(asked.clone(), gated.public_key(), Scheme::Nip44).await, Nip46Outcome::Held { .. }));
+    for _ in 0..3 {
+        assert!(matches!(s.handler.handle(asked.clone(), gated.public_key(), Scheme::Nip44).await, Nip46Outcome::AlreadyHeld { .. }));
+    }
+    // The burst of 2 still has room for one more request.
+    assert_eq!(sign(&s, &gated, Kind::TextNote).await.result.as_deref(), Some("auth_url"));
+    assert_eq!(s.handler.approvals_pending(), 2);
 }

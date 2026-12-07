@@ -524,6 +524,9 @@ whose identity the app signs as (#147), decides.
   are waiting.
 - Apps differ in how long they wait. An app that gives up sooner never receives the signed event,
   even if you approve it later: approve promptly, or set the app's own timeout longer if it has one.
+- An app that sends a request again while it waits doesn't add a second one: it is listed and
+  answered once. An app that sends something else under the same request id is refused, and the
+  request waiting is unchanged (#155).
 - Requests waiting are lost when the bunker restarts, and their apps get no answer. They are kept
   only in memory so their content is never written to disk.
 - Signers see their own requests waiting, and cannot decide them. Any administrator can, and a lead

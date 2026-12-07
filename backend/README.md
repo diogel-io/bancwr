@@ -724,6 +724,13 @@ the connection signs as (#147), approves or rejects it in the console, under **A
   for the kind; then the hold. At most 20 requests wait for one connection and 200 for the bunker;
   past that, `Too many requests are waiting for approval`. Each hold is recorded as
   `approval_requested` first, and refused if that cannot be written.
+- **Held once (#155).** A request that arrives again on the same connection under the request id of
+  one still waiting, with the same method and params, is that request: nothing more is held,
+  recorded or sent, and its answer goes out once, when it is decided. This is checked before the rate
+  limit, so a resend doesn't count. A request that reuses a waiting request's id for anything else is
+  refused with `A request with this id is already waiting for approval`, and the waiting request is
+  unchanged. The bunker compares a SHA-256 of the method and params, not the content itself. Once a
+  request is decided, times out or is cancelled, its id is free again.
 - **`GET /api/bunker/approvals`** lists the requests waiting, oldest first: all for an
   administrator, their own for a signer, and for a lead also those that would sign as their
   department's identity (#147). Each shows the event as it will be signed (`kind`,

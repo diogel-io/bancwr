@@ -273,7 +273,7 @@ async fn connect(c: &Company, token: &IssueTokenResponse, identity: &str) -> Key
         .await;
     match outcome {
         Nip46Outcome::Reply(response) => assert_eq!(response.result.as_deref(), Some("ack")),
-        Nip46Outcome::Held { .. } => panic!("connect is never held"),
+        Nip46Outcome::Held { .. } | Nip46Outcome::AlreadyHeld { .. } => panic!("connect is never held"),
     }
     client
 }

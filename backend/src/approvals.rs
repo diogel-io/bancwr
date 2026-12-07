@@ -12,6 +12,10 @@
 //! written to disk or into a backup. A
 //! restart drops every request still waiting: the app gets no answer, and the audit log keeps the
 //! `approval_requested` with no outcome. It is bounded, per connection and in total.
+//!
+//! A request is held once (#155). A copy that arrives while it waits, with the same request id,
+//! method and params on the same connection, is that request: it adds nothing and gets no second
+//! answer. A request that reuses a waiting request's id with anything else is refused.
 use crate::db::Nip46Connection;
 use chrono::{DateTime, Duration, Utc};
 use nostr::hashes::{sha256, Hash};
@@ -52,12 +56,22 @@ pub fn crypto_digest(method: &str, peer: &PublicKey, payload: &str) -> String {
     sha256::Hash::hash(format!("{}\n{}\n{}", method, peer.to_hex(), payload).as_bytes()).to_string()
 }
 
+/// What tells a resent request from a new one (#155): the hex SHA-256 over the method and the
+/// params as the app sent them, the method on the first line and the params as a JSON array on the
+/// second, so the content is not kept a second time.
+pub fn request_digest(method: &str, params: &[String]) -> String {
+    let params = serde_json::to_string(params).unwrap_or_default();
+    sha256::Hash::hash(format!("{}\n{}", method, params).as_bytes()).to_string()
+}
+
 /// A request waiting for a decision.
 #[derive(Debug, Clone)]
 pub struct Pending {
     pub id: Uuid,
     /// The NIP-46 request id, which the eventual answer reuses.
     pub request_id: String,
+    /// `request_digest` of the request as it arrived (#155).
+    pub request_digest: String,
     pub client_pubkey: PublicKey,
     pub scheme: Scheme,
     /// The connection as it was when the request arrived.
@@ -158,9 +172,22 @@ impl Pending {
 
 /// Why `hold` refused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum QueueFull {
+pub enum HoldRefused {
+    /// The connection already has as many waiting as allowed.
     Connection,
+    /// The bunker already has as many waiting as allowed.
     Bunker,
+    /// A request with the same request id already waits on the connection (#155): `same` when it is
+    /// the same request, resent.
+    Waiting { pending_id: Uuid, same: bool },
+}
+
+/// A request already waiting under a request id (#155).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Waiting {
+    pub pending_id: Uuid,
+    /// The same method and params: a resend.
+    pub same: bool,
 }
 
 /// The requests waiting, by id.
@@ -178,17 +205,28 @@ impl ApprovalQueue {
         self.pending.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
-    /// Parks `pending`, unless its connection or the bunker already has as many waiting as allowed.
-    pub fn hold(&self, pending: Pending) -> Result<(), QueueFull> {
+    /// Parks `pending`, unless a request with its request id already waits on its connection
+    /// (#155), or its connection or the bunker already has as many waiting as allowed. The check and
+    /// the insert are one step, so two copies arriving together are not both held.
+    pub fn hold(&self, pending: Pending) -> Result<(), HoldRefused> {
         let mut queue = self.lock();
+        if let Some(waiting) = find_waiting(&queue, &pending.connection.id, &pending.client_pubkey, &pending.request_id, &pending.request_digest) {
+            return Err(HoldRefused::Waiting { pending_id: waiting.pending_id, same: waiting.same });
+        }
         if queue.len() >= MAX_PENDING {
-            return Err(QueueFull::Bunker);
+            return Err(HoldRefused::Bunker);
         }
         if queue.values().filter(|p| p.connection.id == pending.connection.id).count() >= MAX_PENDING_PER_CONNECTION {
-            return Err(QueueFull::Connection);
+            return Err(HoldRefused::Connection);
         }
         queue.insert(pending.id, pending);
         Ok(())
+    }
+
+    /// The request waiting on `connection_id` from `client_pubkey` under `request_id`, if any, and
+    /// whether `request_digest` is its digest (#155).
+    pub fn waiting(&self, connection_id: &str, client_pubkey: &PublicKey, request_id: &str, request_digest: &str) -> Option<Waiting> {
+        find_waiting(&self.lock(), connection_id, client_pubkey, request_id, request_digest)
     }
 
     /// A copy of one waiting request.
@@ -231,6 +269,13 @@ impl ApprovalQueue {
     }
 }
 
+fn find_waiting(queue: &HashMap<Uuid, Pending>, connection_id: &str, client_pubkey: &PublicKey, request_id: &str, request_digest: &str) -> Option<Waiting> {
+    queue
+        .values()
+        .find(|p| p.connection.id == connection_id && p.client_pubkey == *client_pubkey && p.request_id == request_id)
+        .map(|p| Waiting { pending_id: p.id, same: p.request_digest == request_digest })
+}
+
 /// A decision's note: trimmed, on one line, at most `MAX_NOTE_CHARS`. None when empty.
 pub fn clean_note(note: Option<&str>) -> Option<String> {
     let note: String = note?.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -264,6 +309,10 @@ pub const CONNECTION_ENDED: &str = "This connection ended: nothing was signed";
 
 /// What the app is told when the connection of its held encryption call ended (#163).
 pub const CRYPTO_CONNECTION_ENDED: &str = "This connection ended: nothing was encrypted or decrypted";
+
+/// What the app is told when it reuses the request id of a request still waiting, for another
+/// request (#155).
+pub const ALREADY_WAITING: &str = "A request with this id is already waiting for approval";
 
 /// What the app is told when too many of its, or the bunker's, requests are already waiting.
 pub const QUEUE_FULL: &str = "Too many requests are waiting for approval";
