@@ -420,9 +420,9 @@ set any role back with the member's role select. A role change revokes nothing, 
 sign: to end a connection a new token gave someone since the restore, remove them or revoke it under
 **Connections**.
 
-Sessions are not in the database, so a restore does not sign anyone out. Restarting the frontend
-does, as it always does. The role of everyone already signed in is read from the restored database
-on their next request.
+A restore ends every member's session on the bunker (#151), those in the backup included, so
+everyone signs in again. Restarting the frontend does not sign anyone out, since its sessions are
+kept in `./sessions`.
 
 ## A manual copy
 
