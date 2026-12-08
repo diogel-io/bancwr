@@ -138,30 +138,39 @@ fn named_argument(args: &[String], name: &str) -> Option<String> {
     })
 }
 
+/// The command's flags, in order, as (name, value): a `--label` and its value are read together,
+/// so a label that looks like a flag (`--label --owner`, `--label --admin-only`) is only ever a
+/// label (#138, #147). `--owner` takes the next argument as its value; any other flag takes none.
+fn flags(args: &[String]) -> Vec<(&str, Option<&str>)> {
+    let mut flags = Vec::new();
+    let mut i = 0;
+    while i < args.len() {
+        let arg = args[i].as_str();
+        if let Some((name, value)) = arg.split_once('=').filter(|(name, _)| name.starts_with("--")) {
+            flags.push((name, Some(value)));
+        } else if arg == "--label" || arg == "--owner" {
+            flags.push((arg, args.get(i + 1).map(String::as_str)));
+            i += 1;
+        } else {
+            flags.push((arg, None));
+        }
+        i += 1;
+    }
+    flags
+}
+
 /// `--owner <npub or hex>` among the command's arguments (#138), as hex. Ok(None) when absent;
-/// Err when it is given but is not a key. A value given to `--label` as the next argument is never
-/// read as the flag, as for `--admin-only`.
+/// Err when it is given but is not a key. Never read from a label (`flags`).
 fn owner_argument(args: &[String]) -> Result<Option<String>, ()> {
-    let flag = args.iter().enumerate().find_map(|(i, a)| {
-        if i > 0 && args[i - 1] == "--label" {
-            return None;
-        }
-        match a.strip_prefix("--owner=") {
-            Some(value) => Some(value.to_string()),
-            None if a == "--owner" => Some(args.get(i + 1).cloned().unwrap_or_default()),
-            None => None,
-        }
-    });
-    let Some(value) = flag else { return Ok(None) };
-    bunker::registry::canonical_pubkey(value.trim()).map(Some).map_err(|_| ())
+    let Some((_, value)) = flags(args).into_iter().find(|(name, _)| *name == "--owner") else { return Ok(None) };
+    bunker::registry::canonical_pubkey(value.unwrap_or_default().trim()).map(Some).map_err(|_| ())
 }
 
 /// Whether `--admin-only` is among the command's arguments (#147): the identity belongs to no
-/// department, and only administrators use it, as the company root does.
-/// A value given to `--label` as the next argument is never read as the flag, so
-/// `--label --admin-only` is a label, not a mark.
+/// department, and only administrators use it, as the company root does. Never read from a label
+/// (`flags`), so `--label --admin-only` is a label, not a mark.
 fn admin_only_argument(args: &[String]) -> bool {
-    args.iter().enumerate().any(|(i, a)| a == "--admin-only" && (i == 0 || args[i - 1] != "--label"))
+    flags(args).iter().any(|(name, _)| *name == "--admin-only")
 }
 
 /// `bunker import-key --add --label <label>` (#103): encrypts BUNKER_NSEC_FILE (or BUNKER_NSEC)
@@ -675,7 +684,12 @@ mod tests {
         // A label that looks like the flag is a label (#138), as for --admin-only.
         assert_eq!(owner_argument(&args(&["--add", "--label", "--owner", &owner])), Ok(None));
         assert_eq!(owner_argument(&args(&["--add", "--label", &format!("--owner={owner}")])), Ok(None));
-        assert_eq!(owner_argument(&args(&["--add", "--label", "--owner", "--owner", &owner])), Ok(Some(owner)));
+        assert_eq!(owner_argument(&args(&["--add", "--label", "--owner", "--owner", &owner])), Ok(Some(owner.clone())));
+        // A label of `--label` is read with its flag too, so the `--owner` after it still counts.
+        assert_eq!(owner_argument(&args(&["--add", "--label", "--label", "--owner", &owner])), Ok(Some(owner.clone())));
+        assert_eq!(owner_argument(&args(&["--add", "--label=--label", "--owner", &owner])), Ok(Some(owner)));
         assert!(!admin_only_argument(&args(&["--add", "--label", "--admin-only"])));
+        assert!(admin_only_argument(&args(&["--add", "--label", "--label", "--admin-only"])));
+        assert!(admin_only_argument(&args(&["--add", "--admin-only", "--label", "Root"])));
     }
 }

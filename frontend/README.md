@@ -351,8 +351,9 @@ says so at the top, always.
   except those on another member's own key (#138), which only that member sees.
 - An app's name, URL and picture are what it says about itself, shown with an **Unverified**
   badge. An app that gave none is shown by its key.
-- A signer revokes their own apps, and administrators any (confirmed in place). Ended connections
-  are hidden behind "Show ended", with why and by whom.
+- A signer revokes their own apps, and administrators any but those on another member's own key
+  (#138), confirmed in place. Ended connections are hidden behind "Show ended", with why and by
+  whom.
 - Administrators issue tokens on the page: for which member (any member with a recognised role,
   #77, #143), a label, what it may sign (presets or
   kind numbers) and for how long. The `bunker://` string and its QR code (`uqr`) are shown once,

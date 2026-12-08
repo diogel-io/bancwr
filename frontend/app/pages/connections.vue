@@ -1,7 +1,8 @@
 <script setup lang="ts">
 // Apps connected to the bunker for the signed-in member (#31), over #53's connections: every app
 // signs as one of the bunker's identities, authorised for a member. For administrators and signers
-// (#77): signers see and revoke theirs, administrators all. Administrators issue tokens for admins
+// (#77): signers see and revoke theirs, administrators all but those on another member's own key
+// (#138). Administrators issue tokens for admins
 // and signers; signers issue, see and revoke their own (#142), and a department lead their
 // departments' as well, for its members (#147). An app that shows its own
 // nostrconnect:// code is connected here too, under the same rules (#148). With several bunkers
