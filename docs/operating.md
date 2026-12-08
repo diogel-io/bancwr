@@ -726,8 +726,8 @@ new tokens, as after every restore.
 A member can have the bunker hold a Nostr key of their own (#138), such as their personal account,
 so their apps sign through Bancwr without the key sitting on each device. Only that member can use
 it. Administrators and leads can't issue tokens on it, grant it, rename it, sign with it from the
-console or decide its held requests. They can see that it exists, and its signatures are in the
-signing log and the export like any other.
+console or decide its held requests. Administrators can see that it exists, and its signatures
+are in the signing log and the export like any other. Other members, leads included, don't see it.
 
 Before you start, tell the member what this means. Whoever runs the host can read every key the
 bunker holds, theirs included, as with the bunker's own keys. You will also see the key while you
@@ -758,7 +758,8 @@ podman compose run --rm bunker remove-key --identity npub1…
 
 It refuses any identity that isn't a member's own key: retire those in the console. Removing the
 key disconnects its apps, destroys the encrypted key, and keeps its signatures in the log, as
-retiring does. A backup taken before still holds it. If the member is removed from the bunker, the
+retiring does. The bunker can't take the same key again afterwards: the removed key stays on
+record, so `import-key --add` refuses it. A backup taken before still holds it. If the member is removed from the bunker, the
 key stays but nothing can sign as it until they are added back.
 
 ## Departments

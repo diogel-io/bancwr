@@ -196,6 +196,11 @@ fn may_decide(state: &AppState, id: Uuid, pubkey: &str, administrator: bool) -> 
         }
     }
     if administrator {
+        // Nothing waits under this id now, so there's nothing to decide: an owner may have taken
+        // it, and it may be put back if their decision fails.
+        if state.nip46_handler.pending_approval(id).is_none() {
+            return Err(not_found());
+        }
         return Ok(());
     }
     let forbidden = || api_error(StatusCode::FORBIDDEN, "forbidden", "Only an administrator or a lead of this department can decide this request.");

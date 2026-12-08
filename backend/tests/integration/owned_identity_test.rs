@@ -399,3 +399,54 @@ fn the_operator_removes_a_members_own_key_with_no_console_actor() {
     assert_eq!(retired.member_pubkey.as_deref(), Some(owner.as_str()));
     assert!(retired.detail.as_deref().unwrap_or_default().ends_with(";owned=true"));
 }
+
+/// `bunker remove-key --identity` with only the database's path, run from `dir` so no stray `.env`
+/// is read.
+fn remove_key(dir: &std::path::Path, db_path: &std::path::Path, identity: &str) -> std::process::Output {
+    std::process::Command::new(env!("CARGO_BIN_EXE_bunker"))
+        .args(["remove-key", "--identity", identity])
+        .current_dir(dir)
+        .env_clear()
+        .env("DATABASE_PATH", db_path)
+        .output()
+        .unwrap()
+}
+
+#[test]
+fn remove_key_refuses_the_bunkers_own_identities_and_removes_a_members_own_key() {
+    let dir = tempfile::tempdir().unwrap();
+    let db_path = dir.path().join("bancwr.db");
+    let now = chrono::Utc::now();
+    let owner = hex(&Keys::generate());
+    let signer = hex(&Keys::generate());
+    let brand = hex(&Keys::generate());
+    let personal = hex(&Keys::generate());
+    {
+        let db = Database::new(db_path.to_str().unwrap()).unwrap();
+        db.add_team_member("Gary", &owner, Role::Signer).unwrap();
+        db.add_team_member("Sam", &signer, Role::Signer).unwrap();
+        db.add_identity(&brand, "Brand", "brand.enc", now).unwrap().unwrap();
+        assert!(db.grant_identity(Some(&brand), &signer, None, now).unwrap());
+        db.add_identity_with(&personal, "Gary's key", "personal.enc", None, NewIdentity { owner: Some(&owner), ..Default::default() }, now).unwrap().unwrap();
+    }
+
+    // The bunker's own identity is refused, and left as it was: not retired, its key kept, its
+    // member still able to use it.
+    let refused = remove_key(dir.path(), &db_path, &brand);
+    assert_eq!(refused.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("not a member's own key"), "{}", String::from_utf8_lossy(&refused.stderr));
+    let db = Database::new(db_path.to_str().unwrap()).unwrap();
+    assert!(db.find_identity(&brand).unwrap().unwrap().retired_at.is_none());
+    assert!(db.stored_identities().unwrap().iter().any(|i| i.pubkey == brand && i.key_file == "brand.enc"));
+    assert!(db.may_use_identity(&signer, Some(&brand)).unwrap());
+    drop(db);
+
+    // A member's own key is removed.
+    let removed = remove_key(dir.path(), &db_path, &personal);
+    assert_eq!(removed.status.code(), Some(0), "{}", String::from_utf8_lossy(&removed.stderr));
+    let db = Database::new(db_path.to_str().unwrap()).unwrap();
+    assert!(db.find_identity(&personal).unwrap().unwrap().retired_at.is_some());
+    assert!(db.stored_identities().unwrap().iter().all(|i| i.pubkey != personal));
+    assert!(!db.may_use_identity(&owner, Some(&personal)).unwrap());
+    assert!(db.find_identity(&brand).unwrap().unwrap().retired_at.is_none());
+}

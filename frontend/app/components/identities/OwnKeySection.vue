@@ -8,6 +8,11 @@
 import type { BunkerIdentity } from '#shared/types/bunker'
 import type { OnBunker } from '~/composables/useBunkers'
 
+const emit = defineEmits<{
+  /** A key was removed, and with it its apps and tokens: the page reloads its lists. */
+  removed: []
+}>()
+
 const { identities, mine } = useIdentities()
 const bunkers = useBunkers()
 const auth = useAuth()
@@ -16,6 +21,9 @@ const signedInNpub = computed(() => auth.state.value.status === 'signed-in' ? au
 const removing = ref<string>()
 const removed = ref<string>()
 const error = ref<string>()
+
+/** A row's key: the same public key can be on two bunkers (#151). */
+const rowKey = (identity: OnBunker<BunkerIdentity>) => `${identity.bunker ?? ''}:${identity.pubkey}`
 
 /** What removing `identity` revokes, in words. */
 function revokes(identity: BunkerIdentity): string {
@@ -32,6 +40,7 @@ async function remove(identity: OnBunker<BunkerIdentity>) {
     removing.value = undefined
     removed.value = identity.label
     await identities.refresh()
+    emit('removed')
   } catch {
     error.value = `${identity.label} could not be removed. Reload the page and try again.`
   }
@@ -73,7 +82,7 @@ async function remove(identity: OnBunker<BunkerIdentity>) {
     <ul class="divide-y divide-default">
       <li
         v-for="identity in mine"
-        :key="`${identity.bunker ?? ''}:${identity.pubkey}`"
+        :key="rowKey(identity)"
         class="flex flex-col gap-2 py-3"
         :data-own-key="identity.pubkey"
       >
@@ -112,7 +121,7 @@ async function remove(identity: OnBunker<BunkerIdentity>) {
             <code class="text-xs break-all">{{ signedInNpub }}</code>
           </div>
           <UButton
-            v-if="removing !== identity.pubkey"
+            v-if="removing !== rowKey(identity)"
             size="sm"
             color="neutral"
             variant="ghost"
@@ -120,20 +129,20 @@ async function remove(identity: OnBunker<BunkerIdentity>) {
             class="shrink-0"
             :aria-label="`Remove ${identity.label}`"
             data-testid="own-key-remove"
-            @click="removing = identity.pubkey"
+            @click="removing = rowKey(identity)"
           >
             Remove
           </UButton>
         </div>
         <div
-          v-if="removing === identity.pubkey"
+          v-if="removing === rowKey(identity)"
           class="rounded-md border border-default p-3 text-sm"
           data-testid="own-key-remove-confirm"
         >
           <p>
             Remove {{ identity.label }} from this bunker? This revokes {{ revokes(identity) }} and
             destroys the bunker's copy of the key. Your key itself still works wherever else you
-            keep it. Using it here again means the operator adding it again.
+            keep it. This bunker can't hold the same key again afterwards.
           </p>
           <div class="mt-2 flex gap-2">
             <UButton

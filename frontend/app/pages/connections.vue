@@ -10,7 +10,7 @@
 import { isForbidden } from '~/utils/access'
 
 const {
-  pubkey, isAdministrator, administers, managesAny, severalBunkers, connections, tokens, team, memberName, revoke, revokeToken, issue, preview, connectApp
+  pubkey, isAdministrator, administers, managesAny, severalBunkers, connections, tokens, team, memberName, refresh, revoke, revokeToken, issue, preview, connectApp
 } = useConnections()
 
 // The identities (#103): named on each row, and chosen when issuing, only once there are several.
@@ -69,7 +69,7 @@ async function act(work: () => Promise<void>) {
         />
 
         <!-- The member's own key, held by the bunker (#138): only they use it. -->
-        <IdentitiesOwnKeySection />
+        <IdentitiesOwnKeySection @removed="refresh" />
 
         <UAlert
           v-if="actionError"

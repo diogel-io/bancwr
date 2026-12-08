@@ -10,6 +10,8 @@ import { contextPost, sameOrigin, test, expect } from './fixtures'
 import { signInAs } from './sign-in'
 import { baseUrl } from './stack'
 
+test.skip(!process.env.E2E_OWNER_NSEC || !process.env.E2E_OWN_NPUB, 'needs the stack started here, which registers the owner')
+
 const relay = `ws://127.0.0.1:${process.env.E2E_RELAY_PORT || 7777}`
 
 function within<T>(work: Promise<T>, ms = 15_000): Promise<T> {
