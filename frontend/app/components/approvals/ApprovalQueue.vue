@@ -43,7 +43,8 @@ function administers(bunker: string | undefined): boolean {
 }
 const isAdministrator = computed(() => (auth.state.value.status === 'signed-in' && auth.state.value.role === 'administrator')
   || (severalBunkers.value && bunkers.value.some(b => b.role === 'administrator')))
-// Administrators decide every request, and a lead their departments' (#147); the bunker checks it.
+// Administrators decide every request but those on another member's own key, which are its owner's
+// alone (#138), and a lead their departments' (#147); the bunker checks it.
 const { list: identities, isLead, mine } = useIdentities()
 /** The identity a request signs as, on its own bunker: each bunker has its own primary (#151). */
 function identityOf(request: OnBunker<PendingApproval>) {

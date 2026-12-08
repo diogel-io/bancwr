@@ -122,8 +122,8 @@ its group:
 | `GET /api/bunker/connections` | all but on another member's own key (#138) | own, and a lead's department's | |
 | `DELETE /api/bunker/connections/:id` | any but on another member's own key (#138) | own, and a lead's department's | |
 | `POST /api/bunker/connections/nostrconnect/preview`, `POST /api/bunker/connections/nostrconnect` | for any member | for themselves; a lead for their department's members | |
-| `GET /api/bunker/approvals` | all | own, and a lead's department's | |
-| `POST /api/bunker/approvals/:id/approve`, `/reject` | yes | a lead: their department's | |
+| `GET /api/bunker/approvals` | all but on another member's own key (#138) | own, and a lead's department's | |
+| `POST /api/bunker/approvals/:id/approve`, `/reject` | yes, but not on another member's own key (#138) | a lead: their department's | |
 | `GET /api/bunker/identities` | all, with members and leads | those they may use; a lead's with members and leads | |
 | `POST /api/bunker/identities` | yes | a lead, who leads the new one | |
 | `PATCH`, `DELETE /api/bunker/identities/:pubkey` | yes | a lead: their department's (renaming, retiring; never the mark) | |

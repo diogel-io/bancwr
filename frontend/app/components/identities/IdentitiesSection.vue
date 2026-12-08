@@ -249,7 +249,7 @@ async function retire(identity: OnBunker<BunkerIdentity>) {
             <code class="text-xs text-muted break-all">{{ identity.npub ?? identity.pubkey }}</code>
             <p
               v-if="identity.owner"
-              class="mt-1 text-xs text-muted break-all"
+              class="mt-1 text-xs text-muted break-words"
               data-testid="identity-owner"
             >
               Only its owner, {{ ownerOf(identity) }}, uses it. Nobody else can issue tokens on it,

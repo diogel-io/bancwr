@@ -277,8 +277,9 @@ async fn only_the_owner_lists_and_decides_requests_held_on_their_own_key() {
         assert_eq!(error_of(send(&app, Method::POST, &reject, caller, Some(json!({}))).await).await, (StatusCode::NOT_FOUND, "not_found".to_string()));
     }
 
-    // While the owner's decision has the request out of the queue, and after it is put back as
-    // a failed decision puts it back, it is still nobody else's to decide.
+    // A request the owner's decision has out of the queue is a 404 to anyone else, as any request
+    // out of the queue is. The check that matters comes after: once a failed decision puts it
+    // back, it waits again, and it is still nobody else's to decide because it is an owned key's.
     let id = uuid::Uuid::parse_str(&request.id).unwrap();
     let queue = app.state.nip46_handler.approval_queue();
     let (taken, deciding) = queue.take(id).expect("waiting");

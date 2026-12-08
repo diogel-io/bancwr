@@ -335,9 +335,10 @@ impl Nip46Handler {
     }
 
     /// The queue of requests waiting for approval itself, so a test can hold a request as a
-    /// decision in progress does and put it back (#138). The routes decide through
-    /// `approve_with` and `reject_with`, never through this.
-    #[doc(hidden)]
+    /// decision in progress does and put it back (#138). Only built with the `test-support`
+    /// feature, which only the crate's own tests turn on: the routes decide through
+    /// `approve_with` and `reject_with`, and can't reach the queue.
+    #[cfg(feature = "test-support")]
     pub fn approval_queue(&self) -> &ApprovalQueue {
         &self.approvals
     }

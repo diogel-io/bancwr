@@ -347,7 +347,8 @@ and signers. Every one signs as **the bunker's key**, not the member's: it was a
 administrator for a member, with a single-use token naming the event kinds it may sign. The page
 says so at the top, always.
 
-- A signer sees the apps connected for them; an administrator sees every app and whom it is for.
+- A signer sees the apps connected for them; an administrator sees every app and whom it is for,
+  except those on another member's own key (#138), which only that member sees.
 - An app's name, URL and picture are what it says about itself, shown with an **Unverified**
   badge. An app that gave none is shown by its key.
 - A signer revokes their own apps, and administrators any (confirmed in place). Ended connections

@@ -530,7 +530,8 @@ whose identity the app signs as (#147), decides.
 - Requests waiting are lost when the bunker restarts, and their apps get no answer. They are kept
   only in memory so their content is never written to disk.
 - Signers see their own requests waiting, and cannot decide them. Any administrator can, and a lead
-  can for their department, their own apps' requests included. The audit log marks an approval by
+  can for their department, their own apps' requests included. A request held on a member's own key
+  is the exception: only that member sees and decides it (see "A member's own key"). The audit log marks an approval by
   the app's own member with `self=true`.
 - Which kinds need approval cannot be changed on an existing connection: issue a new token.
 - Only an administrator, or a lead for their department, can require approval. Other signers' own
@@ -726,7 +727,7 @@ new tokens, as after every restore.
 A member can have the bunker hold a Nostr key of their own (#138), such as their personal account,
 so their apps sign through Bancwr without the key sitting on each device. Only that member can use
 it. Administrators and leads can't issue tokens on it, grant it, rename it, sign with it from the
-console or decide its held requests. Administrators can see that it exists, and its signatures
+console, see or revoke its tokens and connections, or see or decide its held requests. Administrators can see that it exists, and its signatures
 are in the signing log and the export like any other. Other members, leads included, don't see it.
 
 Before you start, tell the member what this means. Whoever runs the host can read every key the

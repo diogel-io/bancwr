@@ -2,9 +2,9 @@
 //!
 //! | Route | Who |
 //! |-------|-----|
-//! | `GET /api/bunker/approvals` | administrator and signer: administrators see all, signers their own, and a lead also their department's (#147) |
-//! | `POST /api/bunker/approvals/:id/approve` | administrator, and a lead of the department whose identity the connection signs as (#147) |
-//! | `POST /api/bunker/approvals/:id/reject` | administrator, and a lead of that department (#147) |
+//! | `GET /api/bunker/approvals` | administrator and signer: administrators see all but those on another member's own key (#138), signers their own, and a lead also their department's (#147) |
+//! | `POST /api/bunker/approvals/:id/approve` | administrator, and a lead of the department whose identity the connection signs as (#147); on a member's own key, its owner alone (#138) |
+//! | `POST /api/bunker/approvals/:id/reject` | administrator, and a lead of that department (#147); on a member's own key, its owner alone (#138) |
 //!
 //! A request waiting for approval shows what will be signed: its kind, content, tags, `created_at`
 //! and event id. Approving names that event id, so an approver approves exactly what they saw.
@@ -148,7 +148,8 @@ fn not_found() -> ApiError {
 }
 
 /// Requests waiting for approval, oldest first: an administrator sees all, anyone else their own,
-/// and a lead also those that would sign as their department's identity (#147).
+/// and a lead also those that would sign as their department's identity (#147). Those on a member's
+/// own key (#138) are its owner's alone: nobody else sees them, administrators included.
 /// GET /api/bunker/approvals
 pub async fn list_approvals(State(state): State<AppState>, who: Option<Extension<Caller>>) -> Result<Json<Vec<ApprovalResponse>>, ApiError> {
     let (pubkey, administrator) = caller(who);
