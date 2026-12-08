@@ -185,29 +185,28 @@ pub async fn list_approvals(State(state): State<AppState>, who: Option<Extension
 }
 
 /// Whether the caller may decide the waiting request `id` (#147): an administrator, or a lead of
-/// the department whose identity its connection signs as, read from the database now. Anyone who
-/// leads no department is a 403 before the request is looked up. A lead is refused someone else's
-/// request outside their departments with a 404, as an unknown one is, and their own with a 403.
+/// the department whose identity its connection signs as, read from the database now. A request
+/// on a member's own key (#138) is its owner's alone: anyone else is told nothing waits. The
+/// request is looked up once, so every rule below reads the same request. Otherwise, anyone who
+/// leads no department is a 403. A lead is refused someone else's request outside their
+/// departments with a 404, as an unknown one is, and their own with a 403.
 fn may_decide(state: &AppState, id: Uuid, pubkey: &str, administrator: bool) -> Result<(), ApiError> {
-    // A member's own key (#138): its owner alone decides. Anyone else is told nothing waits.
-    if let Some(waiting) = state.nip46_handler.pending_approval(id) {
+    let waiting = state.nip46_handler.pending_approval(id);
+    if let Some(waiting) = &waiting {
         if let Some(owner) = state.db.identity_owner(waiting.connection.identity_pubkey.as_deref()).map_err(crate::connections_api::database_error)? {
             return if !pubkey.is_empty() && owner == pubkey { Ok(()) } else { Err(not_found()) };
         }
     }
     if administrator {
-        // Nothing waits under this id now, so there's nothing to decide: an owner may have taken
-        // it, and it may be put back if their decision fails.
-        if state.nip46_handler.pending_approval(id).is_none() {
-            return Err(not_found());
-        }
-        return Ok(());
+        // Nothing waits under this id, so there's nothing to decide. It may be in an owner's hands
+        // and be put back if their decision fails; it's still theirs then.
+        return waiting.map(|_| ()).ok_or_else(not_found);
     }
     let forbidden = || api_error(StatusCode::FORBIDDEN, "forbidden", "Only an administrator or a lead of this department can decide this request.");
     if !state.db.leads_any_department(pubkey).map_err(crate::connections_api::database_error)? {
         return Err(forbidden());
     }
-    let waiting = state.nip46_handler.pending_approval(id).ok_or_else(not_found)?;
+    let waiting = waiting.ok_or_else(not_found)?;
     if state.db.may_lead(pubkey, waiting.connection.identity_pubkey.as_deref()).map_err(crate::connections_api::database_error)? {
         return Ok(());
     }

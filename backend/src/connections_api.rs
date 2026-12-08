@@ -391,9 +391,32 @@ async fn issue(state: AppState, caller_pubkey: String, administrator: bool, requ
     }))
 }
 
-/// List connection tokens (never their secrets): an administrator sees every one, a signer only
-/// those issued for their key (#142), and a lead also those that sign as their department's
-/// identity (#147).
+/// The owners of the identities a listing names (#138), read once each: an administrator's view
+/// leaves out what signs as another member's own key.
+struct OwnersOf<'a> {
+    state: &'a AppState,
+    owners: std::collections::HashMap<String, Option<String>>,
+}
+
+impl<'a> OwnersOf<'a> {
+    fn new(state: &'a AppState) -> Self {
+        Self { state, owners: std::collections::HashMap::new() }
+    }
+
+    /// Whether `identity` (None: the primary) is not another member's own key, for `caller`.
+    fn not_someone_elses(&mut self, identity: Option<&str>, caller: &str) -> Result<bool, ApiError> {
+        let Some(identity) = identity else { return Ok(true) };
+        if !self.owners.contains_key(identity) {
+            let owner = self.state.db.identity_owner(Some(identity)).map_err(database_error)?;
+            self.owners.insert(identity.to_string(), owner);
+        }
+        Ok(self.owners[identity].as_deref().is_none_or(|owner| owner == caller))
+    }
+}
+
+/// List connection tokens (never their secrets): an administrator sees every one but those on
+/// another member's own key (#138), a signer only those issued for their key (#142), and a lead
+/// also those that sign as their department's identity (#147).
 /// GET /api/bunker/connections/tokens
 pub async fn list_tokens(
     State(state): State<AppState>,
@@ -401,7 +424,17 @@ pub async fn list_tokens(
 ) -> Result<Json<Vec<TokenResponse>>, ApiError> {
     let (pubkey, administrator) = caller(who);
     let scope = if administrator { None } else { Some(pubkey.as_str()) };
-    let tokens = state.db.list_nip46_tokens_for(scope).map_err(database_error)?;
+    let mut tokens = state.db.list_nip46_tokens_for(scope).map_err(database_error)?;
+    if administrator {
+        let mut owners = OwnersOf::new(&state);
+        let mut kept = Vec::with_capacity(tokens.len());
+        for token in tokens {
+            if owners.not_someone_elses(token.identity_pubkey.as_deref(), &pubkey)? {
+                kept.push(token);
+            }
+        }
+        tokens = kept;
+    }
     let primary = state.signer.read().await.public_key_hex();
     Ok(Json(
         tokens
@@ -415,8 +448,9 @@ pub async fn list_tokens(
     ))
 }
 
-/// Revoke an unused token: an administrator any, a signer only one issued for their key (#142), a
-/// lead also one that signs as their department's identity (#147).
+/// Revoke an unused token: an administrator any but one on another member's own key (#138), a
+/// signer only one issued for their key (#142), a lead also one that signs as their department's
+/// identity (#147).
 /// Someone else's token is a 404, as an unknown one is, so its existence is not revealed.
 /// DELETE /api/bunker/connections/tokens/:id
 pub async fn revoke_token(
@@ -426,6 +460,9 @@ pub async fn revoke_token(
 ) -> Result<Json<Value>, ApiError> {
     let (by, administrator) = caller(who);
     let only_for = if administrator { None } else { Some(by.as_str()) };
+    if administrator && state.db.token_identity_owner(&id).map_err(database_error)?.is_some_and(|owner| owner != by) {
+        return Err(api_error(StatusCode::NOT_FOUND, "not_found", "No unused token with that id."));
+    }
     if state.db.revoke_nip46_token_scoped(&id, crate::audit::actor(&by), only_for, Utc::now()).map_err(database_error)? {
         info!("Revoked NIP-46 connection token {}", id);
         Ok(Json(json!({ "success": true })))
@@ -434,8 +471,9 @@ pub async fn revoke_token(
     }
 }
 
-/// List connections: an administrator sees every one, anyone else only those for their key, and a
-/// lead also those that sign as their department's identity (#147).
+/// List connections: an administrator sees every one but those on another member's own key
+/// (#138), anyone else only those for their key, and a lead also those that sign as their
+/// department's identity (#147).
 /// GET /api/bunker/connections
 pub async fn list_connections(
     State(state): State<AppState>,
@@ -445,7 +483,17 @@ pub async fn list_connections(
     let scope = if administrator { None } else { Some(pubkey.as_str()) };
     // Mark any that have expired (#98), so none is listed as active after its time.
     crate::nip46::expire_connections(&state.db);
-    let connections = state.db.list_nip46_connections(scope).map_err(database_error)?;
+    let mut connections = state.db.list_nip46_connections(scope).map_err(database_error)?;
+    if administrator {
+        let mut owners = OwnersOf::new(&state);
+        let mut kept = Vec::with_capacity(connections.len());
+        for connection in connections {
+            if owners.not_someone_elses(connection.identity_pubkey.as_deref(), &pubkey)? {
+                kept.push(connection);
+            }
+        }
+        connections = kept;
+    }
     let primary = state.signer.read().await.public_key_hex();
     Ok(Json(
         connections
@@ -459,8 +507,9 @@ pub async fn list_connections(
     ))
 }
 
-/// Revoke a connection: an administrator any, anyone else only one made for their key (#31), and a
-/// lead also one that signs as their department's identity (#147).
+/// Revoke a connection: an administrator any but one on another member's own key (#138), anyone
+/// else only one made for their key (#31), and a lead also one that signs as their department's
+/// identity (#147).
 /// Someone else's connection is a 404, as an unknown one is, so its existence is not revealed.
 /// DELETE /api/bunker/connections/:id
 pub async fn revoke_connection(
@@ -471,6 +520,9 @@ pub async fn revoke_connection(
     let (pubkey, administrator) = caller(who);
     let revoked_by = (!pubkey.is_empty()).then_some(pubkey.as_str());
     let only_for = if administrator { None } else { Some(pubkey.as_str()) };
+    if administrator && state.db.connection_identity_owner(&id).map_err(database_error)?.is_some_and(|owner| owner != pubkey) {
+        return Err(api_error(StatusCode::NOT_FOUND, "not_found", "No active connection with that id."));
+    }
     if state.db.revoke_nip46_connection_as(&id, "revoked", revoked_by, only_for, Utc::now()).map_err(database_error)? {
         info!("Revoked NIP-46 connection {} (by {})", id, if pubkey.is_empty() { "-" } else { &pubkey });
         // An app connected from its own code (#148) no longer needs its relays.

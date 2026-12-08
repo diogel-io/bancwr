@@ -80,7 +80,7 @@ for (const method of ['PUT', 'DELETE'] as const) {
 }
 registerEndpoint('/api/bunker/team', {
   method: 'GET',
-  handler: () => []
+  handler: () => [{ id: '5', name: 'Sam', pubkey: SAM, npub: 'npub1sam', role: 'signer' }]
 })
 registerEndpoint('/api/bunker/team', {
   method: 'POST',
@@ -139,7 +139,7 @@ describe('Identities', () => {
     const component = await mount(inApp(IdentitiesSection), { attachTo: document.body })
     const row = component.find(`[data-identity="${owned}"]`)
     expect(row.find('[data-testid="identity-owned"]').text()).toBe('A member\'s own key')
-    expect(row.find('[data-testid="identity-owner"]').text()).toContain('Only its owner')
+    await vi.waitFor(() => expect(row.find('[data-testid="identity-owner"]').text()).toContain('Only its owner, Sam (npub1'))
     expect(row.find('[data-testid="identity-edit-links"]').exists()).toBe(false)
     expect(row.findAll('button')).toHaveLength(0)
   })

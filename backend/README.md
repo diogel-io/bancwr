@@ -558,8 +558,9 @@ POST /api/bunker/connections/tokens
   `403 {"error":"approval_admin_only"}`, since approval is an administrator's control. Everything
   else below applies as it does to an administrator, identity grants included. A signer lists
   (`GET`) and revokes (`DELETE /api/bunker/connections/tokens/:id`) only tokens issued for them;
-  another member's is a 404, as an unknown one is. An administrator lists and revokes all, and each
-  token's `issued_by` records who issued it.
+  another member's is a 404, as an unknown one is. An administrator lists and revokes all but
+  those on another member's own key (#138), which are a 404 to them too, and each token's
+  `issued_by` records who issued it.
 - `kinds` are the event kinds the app may sign. Nothing else is ever signed: there is no
   "everything" grant.
 - `methods` are the encryption methods it may call (#97), any of `nip44_encrypt`, `nip44_decrypt`,
@@ -597,7 +598,8 @@ POST /api/bunker/connections/tokens
 
 Every app signs as **the bunker's key**: "for a member" is attribution, not a separate key.
 Connections are stored, so they survive a restart. `GET /api/bunker/connections` lists them (an
-administrator sees all; a signer only those for their key), with the app's self-reported name,
+administrator sees all but those on another member's own key, #138; a signer only those for
+their key), with the app's self-reported name,
 URL and image marked unverified (`metadata_verified: false`): NIP-46 lets an app name itself, and
 that is never used to decide anything. A connection ends when the app sends `logout`, an
 administrator (any) or the member it was made for (their own) revokes it

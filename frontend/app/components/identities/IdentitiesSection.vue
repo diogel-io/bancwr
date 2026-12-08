@@ -13,7 +13,7 @@
 // A member's own key (#138) is listed with its owner and nothing else: no rename, no retire, no
 // profile, follows or relays. Only its owner uses it, and they remove it under My key, on Connections.
 import { npubEncode } from 'nostr-tools/nip19'
-import type { BunkerIdentity } from '#shared/types/bunker'
+import type { BunkerIdentity, TeamMember } from '#shared/types/bunker'
 import type { OnBunker } from '~/composables/useBunkers'
 
 const { identities, list } = useIdentities()
@@ -46,13 +46,24 @@ const created = ref<string>()
 const retiring = ref<string>()
 const retired = ref<string>()
 
-/** The member a member's own key belongs to (#138), as an npub. */
-function ownerNpub(owner: string): string {
+// The team, read only once a member's own key is listed, to name its owner (#138).
+const team = useAllBunkers<TeamMember>('/team', 'identity-owners-team', { immediate: false })
+const hasOwned = computed(() => list.value.some(identity => !!identity.owner))
+watch(hasOwned, (owned) => {
+  if (owned && team.status.value === 'idle') team.execute()
+}, { immediate: true })
+
+/** The member a member's own key belongs to (#138): their name on its bunker's team and npub, or the npub alone. */
+function ownerOf(identity: OnBunker<BunkerIdentity>): string {
+  const owner = identity.owner ?? ''
+  let npub = owner
   try {
-    return npubEncode(owner)
+    npub = npubEncode(owner)
   } catch {
-    return owner
+    // Shown as the bunker gave it.
   }
+  const member = (team.data.value ?? []).find(m => m.pubkey === owner && (!m.bunker || m.bunker === identity.bunker))
+  return member ? `${member.name} (${npub})` : npub
 }
 
 /** Where an identity's changes go: the bunker that holds it. */
@@ -241,7 +252,7 @@ async function retire(identity: OnBunker<BunkerIdentity>) {
               class="mt-1 text-xs text-muted break-all"
               data-testid="identity-owner"
             >
-              Only its owner, {{ ownerNpub(identity.owner) }}, uses it. Nobody else can issue tokens on it,
+              Only its owner, {{ ownerOf(identity) }}, uses it. Nobody else can issue tokens on it,
               sign as it or remove it.
             </p>
             <div

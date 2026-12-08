@@ -2,8 +2,9 @@
 // at the command line with `--owner`, as `bunker import-key --add --owner` does; its owner signs in
 // to the console with a different key, issues their own tokens for it, decides its held requests
 // and removes it, and a standard NIP-46 client signs as it. Nobody else can use it: administrators
-// and leads cannot issue a token on it, grant it, rename it, sign as it, retire it or see its held
-// requests, and another member cannot issue on it. The key never signs in (rule 10, T2), and a
+// and leads cannot issue a token on it, connect an app to it, grant it, rename it, sign as it,
+// retire it, or see its held requests, connections and tokens, and another member cannot issue on
+// it. The key never signs in (rule 10, T2), and a
 // bunker whose only other identity is a member's own key behaves as a single-key bunker for
 // everyone else.
 #[path = "../common/mod.rs"]
@@ -14,7 +15,7 @@ mod ports;
 use bunker::approvals::Scheme;
 use bunker::approvals_api::ApprovalResponse;
 use bunker::audit::action;
-use bunker::connections_api::IssueTokenResponse;
+use bunker::connections_api::{ConnectionResponse, IssueTokenResponse, TokenResponse};
 use bunker::db::{AddIdentityRefusal, Database, NewIdentity, RetireOutcome};
 use bunker::identities_api::IdentityResponse;
 use bunker::nip46::{Nip46Outcome, Nip46Request};
@@ -242,8 +243,8 @@ async fn a_members_own_key_never_signs_in_or_becomes_a_member() {
 
 #[tokio::test]
 async fn only_the_owner_lists_and_decides_requests_held_on_their_own_key() {
-    let (personal, console) = (Keys::generate(), Keys::generate());
-    let app = spawn_owned(Some(vec!["wss://relay.example".into()]), &[], &personal, &console).await;
+    let (personal, console, brand) = (Keys::generate(), Keys::generate(), Keys::generate());
+    let app = spawn_owned(Some(vec!["wss://relay.example".into()]), &[("Brand", brand.clone())], &personal, &console).await;
     let identity = hex(&personal);
     // The owner sets approval kinds on their own key, as a manager would on a department's.
     let res = issue_own(&app, &console, json!({ "label": "Bot", "kinds": [1], "approval_kinds": [1], "identity": identity })).await;
@@ -253,9 +254,16 @@ async fn only_the_owner_lists_and_decides_requests_held_on_their_own_key() {
     let client = connect(&app, &token, &identity).await;
     hold(&app, &client, &identity).await;
 
-    // Administrators don't see it, and can't decide it: nothing waits, as far as they can tell.
-    let all: Vec<ApprovalResponse> = send(&app, Method::GET, "/api/bunker/approvals", &app.admin, None).await.json().await.unwrap();
-    assert!(all.is_empty());
+    // A lead of the brand's department.
+    let lead = app.register(Role::Signer);
+    app.db.grant_identity_as(Some(&hex(&brand)), &hex(&lead), DepartmentRole::Lead, None, chrono::Utc::now()).unwrap();
+
+    // Administrators and leads don't see it, and can't decide it: nothing waits, as far as they
+    // can tell.
+    for caller in [&app.admin, &lead] {
+        let all: Vec<ApprovalResponse> = send(&app, Method::GET, "/api/bunker/approvals", caller, None).await.json().await.unwrap();
+        assert!(all.is_empty());
+    }
     let mine: Vec<ApprovalResponse> = send(&app, Method::GET, "/api/bunker/approvals", &console, None).await.json().await.unwrap();
     assert_eq!(mine.len(), 1);
     let request = &mine[0];
@@ -263,7 +271,7 @@ async fn only_the_owner_lists_and_decides_requests_held_on_their_own_key() {
     let approve = format!("/api/bunker/approvals/{}/approve", request.id);
     let reject = format!("/api/bunker/approvals/{}/reject", request.id);
     let other = app.register(Role::Signer);
-    for caller in [&app.admin, &other] {
+    for caller in [&app.admin, &lead, &other] {
         let res = send(&app, Method::POST, &approve, caller, Some(json!({ "event_id": request.event_id }))).await;
         assert_eq!(error_of(res).await, (StatusCode::NOT_FOUND, "not_found".to_string()));
         assert_eq!(error_of(send(&app, Method::POST, &reject, caller, Some(json!({}))).await).await, (StatusCode::NOT_FOUND, "not_found".to_string()));
@@ -276,6 +284,64 @@ async fn only_the_owner_lists_and_decides_requests_held_on_their_own_key() {
     let approved = events.iter().find(|e| e.action == action::APPROVAL_APPROVED).expect("recorded");
     assert_eq!(approved.actor_pubkey.as_deref(), Some(hex(&console).as_str()));
     assert!(approved.detail.as_deref().unwrap_or_default().contains("self=true"));
+}
+
+/// A `nostrconnect://` code from a fresh app key, answered on `relay`.
+fn nostrconnect_code(relay: &str) -> String {
+    let encoded: String = relay.bytes().map(|b| if b.is_ascii_alphanumeric() { (b as char).to_string() } else { format!("%{:02X}", b) }).collect();
+    format!("nostrconnect://{}?relay={}&secret=s3cret", Keys::generate().public_key().to_hex(), encoded)
+}
+
+#[tokio::test]
+async fn only_the_owner_connects_lists_and_revokes_apps_on_their_own_key() {
+    let relay = ports::run_mock_relay().await;
+    let (personal, console, brand) = (Keys::generate(), Keys::generate(), Keys::generate());
+    let app = spawn_owned(Some(vec![relay.url()]), &[("Brand", brand.clone())], &personal, &console).await;
+    start_relay_client(&app, &relay.url()).await;
+    let identity = hex(&personal);
+    let other = app.register(Role::Signer);
+    let lead = app.register(Role::Signer);
+    app.db.grant_identity_as(Some(&hex(&brand)), &hex(&lead), DepartmentRole::Lead, None, chrono::Utc::now()).unwrap();
+    let nostrconnect = "/api/bunker/connections/nostrconnect";
+
+    // Nobody else connects an app to it from its code, administrators and leads included.
+    for caller in [&app.admin, &other, &lead] {
+        let body = json!({ "uri": nostrconnect_code(&relay.url()), "kinds": [1], "identity": identity });
+        assert_eq!(error_of(send(&app, Method::POST, nostrconnect, caller, Some(body)).await).await, (StatusCode::FORBIDDEN, "not_your_identity".to_string()));
+    }
+    // Its owner connects only for themselves.
+    let body = json!({ "uri": nostrconnect_code(&relay.url()), "for_pubkey": hex(&other), "kinds": [1], "identity": identity });
+    assert_eq!(error_of(send(&app, Method::POST, nostrconnect, &console, Some(body)).await).await, (StatusCode::FORBIDDEN, "forbidden_member".to_string()));
+    assert!(app.db.list_nip46_connections(None).unwrap().is_empty(), "nothing was made");
+    let body = json!({ "uri": nostrconnect_code(&relay.url()), "kinds": [1], "identity": identity });
+    let res = send(&app, Method::POST, nostrconnect, &console, Some(body)).await;
+    assert_eq!(res.status(), StatusCode::CREATED);
+    let connection: ConnectionResponse = res.json().await.unwrap();
+    assert_eq!(connection.for_pubkey, hex(&console));
+    let res = issue_own(&app, &console, json!({ "label": "Later", "kinds": [1], "identity": identity })).await;
+    let token: IssueTokenResponse = res.json().await.unwrap();
+
+    // Administrators and leads neither list nor revoke its connections and tokens: to them,
+    // there are none.
+    for caller in [&app.admin, &lead] {
+        let connections: Vec<ConnectionResponse> = send(&app, Method::GET, "/api/bunker/connections", caller, None).await.json().await.unwrap();
+        assert!(connections.iter().all(|c| c.id != connection.id));
+        let tokens: Vec<TokenResponse> = send(&app, Method::GET, "/api/bunker/connections/tokens", caller, None).await.json().await.unwrap();
+        assert!(tokens.iter().all(|t| t.id != token.id));
+        let res = send(&app, Method::DELETE, &format!("/api/bunker/connections/{}", connection.id), caller, None).await;
+        assert_eq!(error_of(res).await, (StatusCode::NOT_FOUND, "not_found".to_string()));
+        let res = send(&app, Method::DELETE, &format!("/api/bunker/connections/tokens/{}", token.id), caller, None).await;
+        assert_eq!(error_of(res).await, (StatusCode::NOT_FOUND, "not_found".to_string()));
+    }
+    assert!(app.db.active_nip46_connection(&connection.client_pubkey).unwrap().is_some(), "still connected");
+
+    // Its owner sees and revokes both.
+    let connections: Vec<ConnectionResponse> = send(&app, Method::GET, "/api/bunker/connections", &console, None).await.json().await.unwrap();
+    assert!(connections.iter().any(|c| c.id == connection.id));
+    let tokens: Vec<TokenResponse> = send(&app, Method::GET, "/api/bunker/connections/tokens", &console, None).await.json().await.unwrap();
+    assert!(tokens.iter().any(|t| t.id == token.id));
+    assert_eq!(send(&app, Method::DELETE, &format!("/api/bunker/connections/{}", connection.id), &console, None).await.status(), StatusCode::OK);
+    assert_eq!(send(&app, Method::DELETE, &format!("/api/bunker/connections/tokens/{}", token.id), &console, None).await.status(), StatusCode::OK);
 }
 
 #[tokio::test]

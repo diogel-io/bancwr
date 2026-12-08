@@ -251,6 +251,8 @@ describe('Connections page', () => {
     await confirm.findAll('button')[0]!.trigger('click')
     await vi.waitFor(() => expect(state.removedKeys).toEqual([mine]))
     await vi.waitFor(() => expect(component.find('[data-testid="own-key-removed"]').exists()).toBe(true))
+    // With no key left, the card no longer says the member has two.
+    expect(component.find('[data-testid="own-key-section"]').text()).not.toContain('two keys')
   })
 
   it('never offers an administrator another member\'s own key under Sign as (#138)', async () => {

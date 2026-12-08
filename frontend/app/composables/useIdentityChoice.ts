@@ -28,7 +28,8 @@ export function useIdentityChoice(props: IdentityChoiceProps, forPubkey: Ref<str
   const all = computed(() => (props.identities ?? []).filter(i => !i.owner || i.owner === props.self))
   /** Whether the member administers a bunker: with one, as signed in; with several, there. */
   const administersOn = (bunker: string | undefined) => props.administers ? props.administers(bunker) : !!props.administrator
-  const onBunker = (bunker: string | undefined) => all.value.filter(i => i.bunker === bunker)
+  // The bunker's own identities, as the bunker counts them for grants: members' own keys (#138) don't count.
+  const onBunker = (bunker: string | undefined) => all.value.filter(i => i.bunker === bunker && !i.owner)
   // Untagged members (a single bunker) are on every bunker.
   const membersOf = (bunker: string | undefined) => props.members.filter(m => !bunker || !m.bunker || m.bunker === bunker)
 

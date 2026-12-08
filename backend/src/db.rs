@@ -2424,6 +2424,30 @@ impl Database {
             .flatten())
     }
 
+    /// The member whose own key (#138) the token `id` signs as, hex. None for an unknown token and
+    /// for one on the primary or the bunker's own identities.
+    pub fn token_identity_owner(&self, id: &str) -> anyhow::Result<Option<String>> {
+        self.nip46_identity_owner("nip46_tokens", id)
+    }
+
+    /// The member whose own key (#138) the connection `id` signs as, hex. None for an unknown
+    /// connection and for one on the primary or the bunker's own identities.
+    pub fn connection_identity_owner(&self, id: &str) -> anyhow::Result<Option<String>> {
+        self.nip46_identity_owner("nip46_connections", id)
+    }
+
+    fn nip46_identity_owner(&self, table: &str, id: &str) -> anyhow::Result<Option<String>> {
+        let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("Lock error: {}", e))?;
+        Ok(conn
+            .query_row(
+                &format!("SELECT i.owner_pubkey FROM {table} t JOIN identities i ON i.pubkey = t.identity_pubkey WHERE t.id = ?1"),
+                params![id],
+                |row| row.get::<_, Option<String>>(0),
+            )
+            .optional()?
+            .flatten())
+    }
+
     /// Whether grants decide who may use the primary (#103, #147): an identity beside it, a lead,
     /// or an administrator only primary. Until then everyone who may sign may use it.
     pub fn grants_matter(&self) -> anyhow::Result<bool> {

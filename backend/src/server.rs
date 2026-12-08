@@ -530,7 +530,8 @@ pub fn create_router(state: AppState) -> Router {
     // Also the service identity's: sign-in looks the presented key up before any session exists.
     let lookup = Router::new().route("/api/bunker/team/by-pubkey/:pubkey", get(get_team_member_by_pubkey));
     // Administrators and signers, each scoped to the caller: their connection tokens (#142) and
-    // connections, and revoking one (#53, #31; an administrator sees and revokes any), and their
+    // connections, and revoking one (#53, #31; an administrator sees and revokes any but those on
+    // another member's own key, #138), and their
     // own recent signatures (#77).
     let signer = Router::new()
         // NIP-46 connection tokens (#53), only for a member who can sign (#77). Administrators

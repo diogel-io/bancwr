@@ -139,12 +139,20 @@ fn named_argument(args: &[String], name: &str) -> Option<String> {
 }
 
 /// `--owner <npub or hex>` among the command's arguments (#138), as hex. Ok(None) when absent;
-/// Err when it is given but is not a key.
+/// Err when it is given but is not a key. A value given to `--label` as the next argument is never
+/// read as the flag, as for `--admin-only`.
 fn owner_argument(args: &[String]) -> Result<Option<String>, ()> {
-    if !args.iter().any(|a| a == "--owner" || a.starts_with("--owner=")) {
-        return Ok(None);
-    }
-    let value = named_argument(args, "--owner").unwrap_or_default();
+    let flag = args.iter().enumerate().find_map(|(i, a)| {
+        if i > 0 && args[i - 1] == "--label" {
+            return None;
+        }
+        match a.strip_prefix("--owner=") {
+            Some(value) => Some(value.to_string()),
+            None if a == "--owner" => Some(args.get(i + 1).cloned().unwrap_or_default()),
+            None => None,
+        }
+    });
+    let Some(value) = flag else { return Ok(None) };
     bunker::registry::canonical_pubkey(value.trim()).map(Some).map_err(|_| ())
 }
 

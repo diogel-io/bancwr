@@ -165,7 +165,10 @@ async function remove(identity: OnBunker<BunkerIdentity>) {
       </li>
     </ul>
 
-    <template #footer>
+    <template
+      v-if="mine.length"
+      #footer
+    >
       <div class="space-y-1 text-xs text-muted">
         <p>
           You have two keys here. Apps sign as your own key. You sign in to this console with the other,
