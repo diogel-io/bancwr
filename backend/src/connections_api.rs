@@ -3,10 +3,10 @@
 //! | Route | Who |
 //! |-------|-----|
 //! | `POST /api/bunker/connections/tokens` | administrator and signer: administrators for any member who can sign; a lead, as their department's identity, for any member of it and with approval kinds and `ask_ungranted` (#147, #163); other signers only for themselves and without either (#142) |
-//! | `GET /api/bunker/connections/tokens` | administrator and signer: administrators see all, signers their own and, for a lead, every one that signs as their department's identity (#142, #147) |
-//! | `DELETE /api/bunker/connections/tokens/:id` | administrator and signer: administrators any unused token, signers their own and a lead their department's (#142, #147) |
-//! | `GET /api/bunker/connections` | administrator and signer: administrators see all, signers their own and a lead their department's (#147) |
-//! | `DELETE /api/bunker/connections/:id` | administrator and signer: administrators any, signers their own and a lead their department's (#31, #147) |
+//! | `GET /api/bunker/connections/tokens` | administrator and signer: administrators see all but those on another member's own key (#138), signers their own and, for a lead, every one that signs as their department's identity (#142, #147) |
+//! | `DELETE /api/bunker/connections/tokens/:id` | administrator and signer: administrators any unused token but one on another member's own key (#138), signers their own and a lead their department's (#142, #147) |
+//! | `GET /api/bunker/connections` | administrator and signer: administrators see all but those on another member's own key (#138), signers their own and a lead their department's (#147) |
+//! | `DELETE /api/bunker/connections/:id` | administrator and signer: administrators any but one on another member's own key (#138), signers their own and a lead their department's (#31, #147) |
 //! | `POST /api/bunker/connections/nostrconnect/preview` | administrator and signer: reads an app's `nostrconnect://` code and changes nothing (#148) |
 //! | `POST /api/bunker/connections/nostrconnect` | administrator and signer: connects the app in a `nostrconnect://` code, with the same rules as issuing a token (#148) |
 //!

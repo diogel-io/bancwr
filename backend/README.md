@@ -117,10 +117,10 @@ its group:
 | `POST /api/bunker/auth/challenge`, `/proof` (#151) | | | yes |
 | `POST /api/bunker/auth/logout` (#151) | own session | own session | |
 | `GET`, `PUT /api/bunker/relays` | yes | | |
-| `POST`, `GET /api/bunker/connections/tokens`; `DELETE /api/bunker/connections/tokens/:id` | all | own, and a lead's department's | |
+| `POST`, `GET /api/bunker/connections/tokens`; `DELETE /api/bunker/connections/tokens/:id` | all but on another member's own key (#138) | own, and a lead's department's | |
 | `POST /api/bunker/connections/own-tokens` (#138) | on their own key | on their own key | |
-| `GET /api/bunker/connections` | all | own, and a lead's department's | |
-| `DELETE /api/bunker/connections/:id` | any | own, and a lead's department's | |
+| `GET /api/bunker/connections` | all but on another member's own key (#138) | own, and a lead's department's | |
+| `DELETE /api/bunker/connections/:id` | any but on another member's own key (#138) | own, and a lead's department's | |
 | `POST /api/bunker/connections/nostrconnect/preview`, `POST /api/bunker/connections/nostrconnect` | for any member | for themselves; a lead for their department's members | |
 | `GET /api/bunker/approvals` | all | own, and a lead's department's | |
 | `POST /api/bunker/approvals/:id/approve`, `/reject` | yes | a lead: their department's | |
@@ -150,8 +150,9 @@ table says for administrators and leads. Only its owner issues on it, through
 `POST /api/bunker/connections/own-tokens` or a `nostrconnect://` code for themselves, lists and
 decides its held requests, and retires it with `DELETE /api/bunker/identities/:pubkey`. Anyone
 else gets `403 {"error":"owned_identity"}` on the identity routes and from
-`POST /api/bunker/connections/tokens`, `403 {"error":"not_your_identity"}` on another member's
-key, and 404 for its held requests. Nobody renames it, grants it or signs with it from the console.
+`POST /api/bunker/connections/tokens`, and `403 {"error":"not_your_identity"}` on another
+member's key. Its held requests, tokens and connections are left out of their lists, and deciding
+or revoking one is a 404, as for one that doesn't exist. Nobody renames it, grants it or signs with it from the console.
 
 `BANCWR_PROXY_SECRET` is required: the bunker does not start without it (#11). It may instead be
 read from the file `BANCWR_PROXY_SECRET_FILE` names, trimmed, at least 32 characters; setting both
@@ -602,7 +603,8 @@ administrator sees all but those on another member's own key, #138; a signer onl
 their key), with the app's self-reported name,
 URL and image marked unverified (`metadata_verified: false`): NIP-46 lets an app name itself, and
 that is never used to decide anything. A connection ends when the app sends `logout`, an
-administrator (any) or the member it was made for (their own) revokes it
+administrator (any but one on another member's own key, #138) or the member it was made for
+(their own) revokes it
 (`DELETE /api/bunker/connections/:id`; another member's is a 404, and `revoked_by` records who),
 or its member is removed (`member_removed`). A request from a connection whose member's stored role
 is not recognised is refused as a removed member's is, and a token issued for one does not connect.

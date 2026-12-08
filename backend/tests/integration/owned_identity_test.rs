@@ -277,6 +277,23 @@ async fn only_the_owner_lists_and_decides_requests_held_on_their_own_key() {
         assert_eq!(error_of(send(&app, Method::POST, &reject, caller, Some(json!({}))).await).await, (StatusCode::NOT_FOUND, "not_found".to_string()));
     }
 
+    // While the owner's decision has the request out of the queue, and after it is put back as
+    // a failed decision puts it back, it is still nobody else's to decide.
+    let id = uuid::Uuid::parse_str(&request.id).unwrap();
+    let queue = app.state.nip46_handler.approval_queue();
+    let (taken, deciding) = queue.take(id).expect("waiting");
+    for caller in [&app.admin, &lead] {
+        let res = send(&app, Method::POST, &approve, caller, Some(json!({ "event_id": request.event_id }))).await;
+        assert_eq!(error_of(res).await, (StatusCode::NOT_FOUND, "not_found".to_string()), "while it is out");
+    }
+    queue.restore(taken).unwrap();
+    drop(deciding);
+    for caller in [&app.admin, &lead] {
+        let res = send(&app, Method::POST, &approve, caller, Some(json!({ "event_id": request.event_id }))).await;
+        assert_eq!(error_of(res).await, (StatusCode::NOT_FOUND, "not_found".to_string()), "once it is back");
+        assert_eq!(error_of(send(&app, Method::POST, &reject, caller, Some(json!({}))).await).await, (StatusCode::NOT_FOUND, "not_found".to_string()));
+    }
+
     // The owner approves their own app's request, which is recorded as their own.
     let res = send(&app, Method::POST, &approve, &console, Some(json!({ "event_id": request.event_id }))).await;
     assert_eq!(res.status(), StatusCode::OK);

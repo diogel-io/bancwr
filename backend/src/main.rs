@@ -656,3 +656,26 @@ fn log_relay_source(relays: &EffectiveRelays, db: &Database) {
         RelaySource::Console => info!("NIP-46 relays from the console: {}", relays.urls.join(", ")),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{admin_only_argument, owner_argument};
+
+    fn args(list: &[&str]) -> Vec<String> {
+        list.iter().map(|a| a.to_string()).collect()
+    }
+
+    #[test]
+    fn owner_is_read_from_its_flag_and_never_from_a_labels_value() {
+        let owner = "a".repeat(64);
+        assert_eq!(owner_argument(&args(&["--add", "--label", "Mine", "--owner", &owner])), Ok(Some(owner.clone())));
+        assert_eq!(owner_argument(&args(&["--add", "--label", "Mine", &format!("--owner={owner}")])), Ok(Some(owner.clone())));
+        assert_eq!(owner_argument(&args(&["--add", "--label", "Mine"])), Ok(None));
+        assert_eq!(owner_argument(&args(&["--add", "--owner", "not a key"])), Err(()));
+        // A label that looks like the flag is a label (#138), as for --admin-only.
+        assert_eq!(owner_argument(&args(&["--add", "--label", "--owner", &owner])), Ok(None));
+        assert_eq!(owner_argument(&args(&["--add", "--label", &format!("--owner={owner}")])), Ok(None));
+        assert_eq!(owner_argument(&args(&["--add", "--label", "--owner", "--owner", &owner])), Ok(Some(owner)));
+        assert!(!admin_only_argument(&args(&["--add", "--label", "--admin-only"])));
+    }
+}

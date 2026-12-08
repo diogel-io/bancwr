@@ -547,7 +547,8 @@ pub fn create_router(state: AppState) -> Router {
         .route("/api/bunker/connections/nostrconnect", post(crate::connections_api::connect_nostrconnect))
         .route("/api/bunker/connections/:id", delete(crate::connections_api::revoke_connection))
         .route("/api/bunker/logs/mine", get(get_my_logs))
-        // Requests held for approval (#102): administrators see all, signers their own.
+        // Requests held for approval (#102): administrators see all but those on another member's
+        // own key (#138), leads also their departments' (#147), signers their own.
         .route("/api/bunker/approvals", get(crate::approvals_api::list_approvals))
         // The identities each may sign as (#103): administrators see all.
         .route("/api/bunker/identities", get(crate::identities_api::list_identities).post(crate::identities_api::create_identity))
