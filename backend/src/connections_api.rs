@@ -3,10 +3,10 @@
 //! | Route | Who |
 //! |-------|-----|
 //! | `POST /api/bunker/connections/tokens` | administrator and signer: administrators for any member who can sign; a lead, as their department's identity, for any member of it and with approval kinds and `ask_ungranted` (#147, #163); other signers only for themselves and without either (#142) |
-//! | `GET /api/bunker/connections/tokens` | administrator and signer: administrators see all, signers their own and, for a lead, every one that signs as their department's identity (#142, #147) |
-//! | `DELETE /api/bunker/connections/tokens/:id` | administrator and signer: administrators any unused token, signers their own and a lead their department's (#142, #147) |
-//! | `GET /api/bunker/connections` | administrator and signer: administrators see all, signers their own and a lead their department's (#147) |
-//! | `DELETE /api/bunker/connections/:id` | administrator and signer: administrators any, signers their own and a lead their department's (#31, #147) |
+//! | `GET /api/bunker/connections/tokens` | administrator and signer: administrators see all but those on another member's own key (#138), signers their own and, for a lead, every one that signs as their department's identity (#142, #147) |
+//! | `DELETE /api/bunker/connections/tokens/:id` | administrator and signer: administrators any unused token but one on another member's own key (#138), signers their own and a lead their department's (#142, #147) |
+//! | `GET /api/bunker/connections` | administrator and signer: administrators see all but those on another member's own key (#138), signers their own and a lead their department's (#147) |
+//! | `DELETE /api/bunker/connections/:id` | administrator and signer: administrators any but one on another member's own key (#138), signers their own and a lead their department's (#31, #147) |
 //! | `POST /api/bunker/connections/nostrconnect/preview` | administrator and signer: reads an app's `nostrconnect://` code and changes nothing (#148) |
 //! | `POST /api/bunker/connections/nostrconnect` | administrator and signer: connects the app in a `nostrconnect://` code, with the same rules as issuing a token (#148) |
 //!
@@ -264,7 +264,8 @@ fn new_secret() -> String {
     SecretKey::generate().to_secret_hex()
 }
 
-/// Issue a connection token
+/// Issue a connection token. Never one that signs as a member's own key (#138): 403
+/// `owned_identity`, for anyone, administrators included.
 /// POST /api/bunker/connections/tokens
 pub async fn issue_token(
     State(state): State<AppState>,
@@ -272,6 +273,41 @@ pub async fn issue_token(
     Json(request): Json<IssueTokenRequest>,
 ) -> Result<Json<IssueTokenResponse>, ApiError> {
     let (caller_pubkey, administrator) = caller(who);
+    issue(state, caller_pubkey, administrator, request, Route::Tokens).await
+}
+
+/// Issue a connection token that signs as the caller's own key (#138, member key custody ADR):
+/// always for the caller, and only on an identity they own (403 `not_your_identity` otherwise).
+/// Kinds, methods, approval kinds, expiry, lifetime and rate limits are checked as on
+/// `POST /connections/tokens`; the owner sets approval kinds and decides what is held.
+/// POST /api/bunker/connections/own-tokens
+pub async fn issue_own_token(
+    State(state): State<AppState>,
+    who: Option<Extension<Caller>>,
+    Json(mut request): Json<IssueTokenRequest>,
+) -> Result<Json<IssueTokenResponse>, ApiError> {
+    let (caller_pubkey, administrator) = caller(who);
+    if caller_pubkey.is_empty() {
+        return Err(api_error(StatusCode::FORBIDDEN, "forbidden", "Only a signed-in member can issue a token for their own key."));
+    }
+    request.for_pubkey = Some(caller_pubkey.clone());
+    issue(state, caller_pubkey, administrator, request, Route::OwnTokens).await
+}
+
+/// The route a connection is made through (#138), which decides what it may do with a member's own
+/// key.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Route {
+    /// `POST /connections/tokens`: never a member's own key.
+    Tokens,
+    /// `POST /connections/own-tokens`: only the caller's own key, for themselves.
+    OwnTokens,
+    /// `POST /connections/nostrconnect`: any identity the member may use; a member's own key only
+    /// by its owner, for themselves.
+    NostrConnect,
+}
+
+async fn issue(state: AppState, caller_pubkey: String, administrator: bool, request: IssueTokenRequest, route: Route) -> Result<Json<IssueTokenResponse>, ApiError> {
     // The relays in force (#78): NIP46_RELAYS, or the list saved in the console. A token always
     // carries the current list.
     let enabled = state.config.read().await.nip46_enabled;
@@ -293,6 +329,7 @@ pub async fn issue_token(
         &state,
         &caller_pubkey,
         administrator,
+        route,
         GrantRequest {
             for_pubkey: request.for_pubkey.as_deref(),
             kinds: &request.kinds,
@@ -354,9 +391,32 @@ pub async fn issue_token(
     }))
 }
 
-/// List connection tokens (never their secrets): an administrator sees every one, a signer only
-/// those issued for their key (#142), and a lead also those that sign as their department's
-/// identity (#147).
+/// The owners of the identities a listing names (#138), read once each: an administrator's view
+/// leaves out what signs as another member's own key.
+struct OwnersOf<'a> {
+    state: &'a AppState,
+    owners: std::collections::HashMap<String, Option<String>>,
+}
+
+impl<'a> OwnersOf<'a> {
+    fn new(state: &'a AppState) -> Self {
+        Self { state, owners: std::collections::HashMap::new() }
+    }
+
+    /// Whether `identity` (None: the primary) is not another member's own key, for `caller`.
+    fn not_someone_elses(&mut self, identity: Option<&str>, caller: &str) -> Result<bool, ApiError> {
+        let Some(identity) = identity else { return Ok(true) };
+        if !self.owners.contains_key(identity) {
+            let owner = self.state.db.identity_owner(Some(identity)).map_err(database_error)?;
+            self.owners.insert(identity.to_string(), owner);
+        }
+        Ok(self.owners[identity].as_deref().is_none_or(|owner| owner == caller))
+    }
+}
+
+/// List connection tokens (never their secrets): an administrator sees every one but those on
+/// another member's own key (#138), a signer only those issued for their key (#142), and a lead
+/// also those that sign as their department's identity (#147).
 /// GET /api/bunker/connections/tokens
 pub async fn list_tokens(
     State(state): State<AppState>,
@@ -364,7 +424,17 @@ pub async fn list_tokens(
 ) -> Result<Json<Vec<TokenResponse>>, ApiError> {
     let (pubkey, administrator) = caller(who);
     let scope = if administrator { None } else { Some(pubkey.as_str()) };
-    let tokens = state.db.list_nip46_tokens_for(scope).map_err(database_error)?;
+    let mut tokens = state.db.list_nip46_tokens_for(scope).map_err(database_error)?;
+    if administrator {
+        let mut owners = OwnersOf::new(&state);
+        let mut kept = Vec::with_capacity(tokens.len());
+        for token in tokens {
+            if owners.not_someone_elses(token.identity_pubkey.as_deref(), &pubkey)? {
+                kept.push(token);
+            }
+        }
+        tokens = kept;
+    }
     let primary = state.signer.read().await.public_key_hex();
     Ok(Json(
         tokens
@@ -378,8 +448,9 @@ pub async fn list_tokens(
     ))
 }
 
-/// Revoke an unused token: an administrator any, a signer only one issued for their key (#142), a
-/// lead also one that signs as their department's identity (#147).
+/// Revoke an unused token: an administrator any but one on another member's own key (#138), a
+/// signer only one issued for their key (#142), a lead also one that signs as their department's
+/// identity (#147).
 /// Someone else's token is a 404, as an unknown one is, so its existence is not revealed.
 /// DELETE /api/bunker/connections/tokens/:id
 pub async fn revoke_token(
@@ -389,6 +460,9 @@ pub async fn revoke_token(
 ) -> Result<Json<Value>, ApiError> {
     let (by, administrator) = caller(who);
     let only_for = if administrator { None } else { Some(by.as_str()) };
+    if administrator && state.db.token_identity_owner(&id).map_err(database_error)?.is_some_and(|owner| owner != by) {
+        return Err(api_error(StatusCode::NOT_FOUND, "not_found", "No unused token with that id."));
+    }
     if state.db.revoke_nip46_token_scoped(&id, crate::audit::actor(&by), only_for, Utc::now()).map_err(database_error)? {
         info!("Revoked NIP-46 connection token {}", id);
         Ok(Json(json!({ "success": true })))
@@ -397,8 +471,9 @@ pub async fn revoke_token(
     }
 }
 
-/// List connections: an administrator sees every one, anyone else only those for their key, and a
-/// lead also those that sign as their department's identity (#147).
+/// List connections: an administrator sees every one but those on another member's own key
+/// (#138), anyone else only those for their key, and a lead also those that sign as their
+/// department's identity (#147).
 /// GET /api/bunker/connections
 pub async fn list_connections(
     State(state): State<AppState>,
@@ -408,7 +483,17 @@ pub async fn list_connections(
     let scope = if administrator { None } else { Some(pubkey.as_str()) };
     // Mark any that have expired (#98), so none is listed as active after its time.
     crate::nip46::expire_connections(&state.db);
-    let connections = state.db.list_nip46_connections(scope).map_err(database_error)?;
+    let mut connections = state.db.list_nip46_connections(scope).map_err(database_error)?;
+    if administrator {
+        let mut owners = OwnersOf::new(&state);
+        let mut kept = Vec::with_capacity(connections.len());
+        for connection in connections {
+            if owners.not_someone_elses(connection.identity_pubkey.as_deref(), &pubkey)? {
+                kept.push(connection);
+            }
+        }
+        connections = kept;
+    }
     let primary = state.signer.read().await.public_key_hex();
     Ok(Json(
         connections
@@ -422,8 +507,9 @@ pub async fn list_connections(
     ))
 }
 
-/// Revoke a connection: an administrator any, anyone else only one made for their key (#31), and a
-/// lead also one that signs as their department's identity (#147).
+/// Revoke a connection: an administrator any but one on another member's own key (#138), anyone
+/// else only one made for their key (#31), and a lead also one that signs as their department's
+/// identity (#147).
 /// Someone else's connection is a 404, as an unknown one is, so its existence is not revealed.
 /// DELETE /api/bunker/connections/:id
 pub async fn revoke_connection(
@@ -434,6 +520,9 @@ pub async fn revoke_connection(
     let (pubkey, administrator) = caller(who);
     let revoked_by = (!pubkey.is_empty()).then_some(pubkey.as_str());
     let only_for = if administrator { None } else { Some(pubkey.as_str()) };
+    if administrator && state.db.connection_identity_owner(&id).map_err(database_error)?.is_some_and(|owner| owner != pubkey) {
+        return Err(api_error(StatusCode::NOT_FOUND, "not_found", "No active connection with that id."));
+    }
     if state.db.revoke_nip46_connection_as(&id, "revoked", revoked_by, only_for, Utc::now()).map_err(database_error)? {
         info!("Revoked NIP-46 connection {} (by {})", id, if pubkey.is_empty() { "-" } else { &pubkey });
         // An app connected from its own code (#148) no longer needs its relays.
@@ -479,8 +568,9 @@ struct Grant {
 /// #103, #142, #147): an administrator for any member who can sign, as any identity that member may
 /// use; a lead, as an identity whose department they lead, for any member of it, with approval
 /// kinds and `ask_ungranted` (#163); anyone else only for themselves, only as identities they may
-/// use, and without either.
-async fn check_grant(state: &AppState, caller_pubkey: &str, administrator: bool, request: GrantRequest<'_>) -> Result<Grant, ApiError> {
+/// use, and without either. A member's own key (#138) only its owner, for themselves, with both,
+/// and never through `POST /connections/tokens`; `route` says which route asks.
+async fn check_grant(state: &AppState, caller_pubkey: &str, administrator: bool, route: Route, request: GrantRequest<'_>) -> Result<Grant, ApiError> {
     let mut kinds: Vec<u16> = Vec::new();
     for kind in request.kinds {
         let Ok(kind) = u16::try_from(*kind) else {
@@ -547,9 +637,27 @@ async fn check_grant(state: &AppState, caller_pubkey: &str, administrator: bool,
             state.keyring.identity_of(&key).await.ok_or_else(invalid)?
         }
     };
+    // A member's own key (#138): only its owner, for themselves, and never on the administrators'
+    // route. Its owner manages its connections, approval included; nobody else does.
+    let owner = state.db.identity_owner(identity.as_deref()).map_err(database_error)?;
+    match (route, owner.as_deref()) {
+        (Route::Tokens, Some(_)) => {
+            return Err(api_error(StatusCode::FORBIDDEN, "owned_identity", "That is a member's own key. Only they can issue a token for it, under My key."))
+        }
+        (Route::OwnTokens, None) => {
+            return Err(api_error(StatusCode::FORBIDDEN, "not_your_identity", "You can only issue a token here for your own key."))
+        }
+        (_, Some(owner)) if owner != caller_pubkey => {
+            return Err(api_error(StatusCode::FORBIDDEN, "not_your_identity", "That is another member's own key. Only they can connect apps to it."))
+        }
+        _ => {}
+    }
     // Who manages connections that sign as it (#147): administrators, and the leads of its
-    // department, read from the database on every request.
-    let manages = administrator || state.db.may_lead(caller_pubkey, identity.as_deref()).map_err(database_error)?;
+    // department, read from the database on every request; a member's own key, its owner alone.
+    let manages = match owner {
+        Some(_) => true,
+        None => administrator || state.db.may_lead(caller_pubkey, identity.as_deref()).map_err(database_error)?,
+    };
     // Approval (#102) is a manager's control: a signer connecting for themselves sets none (#142),
     // and may not ask for ungranted requests to be held either (#163).
     if !manages && (!approval_kinds.is_empty() || request.ask_ungranted) {
@@ -570,7 +678,10 @@ async fn check_grant(state: &AppState, caller_pubkey: &str, administrator: bool,
     if !manages && for_pubkey != caller_pubkey {
         return Err(api_error(StatusCode::FORBIDDEN, "forbidden_member", "You can only issue connections for yourself."));
     }
-    if !administrator && for_pubkey != caller_pubkey {
+    if owner.is_some() && for_pubkey != caller_pubkey {
+        return Err(api_error(StatusCode::FORBIDDEN, "forbidden_member", "A member's own key connects apps only for its owner."));
+    }
+    if !administrator && owner.is_none() && for_pubkey != caller_pubkey {
         let member_of_it = state.db.find_grant(identity.as_deref(), &for_pubkey).map_err(database_error)?.is_some_and(|grant| grant.role.is_some());
         if !member_of_it {
             return Err(api_error(StatusCode::FORBIDDEN, "not_your_department", "That member is not in this department."));
@@ -712,6 +823,7 @@ pub async fn connect_nostrconnect(
         &state,
         &caller_pubkey,
         administrator,
+        Route::NostrConnect,
         GrantRequest {
             for_pubkey: request.for_pubkey.as_deref(),
             kinds: &request.kinds,

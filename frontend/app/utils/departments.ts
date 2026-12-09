@@ -3,9 +3,12 @@
 import type { BunkerIdentity, DepartmentRole, TeamMember } from '#shared/types/bunker'
 import type { BunkerSummary } from '#shared/types/bunkers'
 
-/** The identities listed as departments: not administrator only, and listed with their members. */
+/**
+ * The identities listed as departments: not administrator only, not a member's own key (#138), and
+ * listed with their members.
+ */
 export function departmentsOf<T extends BunkerIdentity>(identities: readonly T[]): T[] {
-  return identities.filter(identity => !identity.admin_only && identity.members !== undefined)
+  return identities.filter(identity => !identity.admin_only && !identity.owner && identity.members !== undefined)
 }
 
 /**

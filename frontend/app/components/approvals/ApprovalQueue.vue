@@ -19,6 +19,9 @@
 //
 // With several bunkers (#151) every bunker's held requests are listed, each named with its bunker,
 // and each is decided on its own bunker, by whoever administers it or leads the department there.
+//
+// A request held on a member's own key (#138, amendment 3 to the signing approval ADR) is listed and
+// decided by its owner alone, their own apps' requests included. Administrators and leads never see it.
 import { npubEncode } from 'nostr-tools/nip19'
 import type { ApprovalScope, ApproveRequest, EncryptionMethod, PendingApproval } from '#shared/types/bunker'
 import type { OnBunker } from '~/composables/useBunkers'
@@ -40,20 +43,37 @@ function administers(bunker: string | undefined): boolean {
 }
 const isAdministrator = computed(() => (auth.state.value.status === 'signed-in' && auth.state.value.role === 'administrator')
   || (severalBunkers.value && bunkers.value.some(b => b.role === 'administrator')))
-// Administrators decide every request, and a lead their departments' (#147); the bunker checks it.
-const { list: identities, isLead } = useIdentities()
+// Administrators decide every request but those on another member's own key, which are its owner's
+// alone (#138), and a lead their departments' (#147); the bunker checks it.
+const { list: identities, isLead, mine } = useIdentities()
 /** The identity a request signs as, on its own bunker: each bunker has its own primary (#151). */
 function identityOf(request: OnBunker<PendingApproval>) {
   const onBunker = identities.value.filter(i => !request.bunker || !i.bunker || i.bunker === request.bunker)
   return request.identity_pubkey ? onBunker.find(i => i.pubkey === request.identity_pubkey) : onBunker.find(i => i.is_primary)
 }
-const mayDecide = (request: OnBunker<PendingApproval>) => administers(request.bunker) || identityOf(request)?.my_role === 'lead'
+const mayDecide = (request: OnBunker<PendingApproval>) => {
+  const identity = identityOf(request)
+  // The member's own key (#138): theirs alone to decide.
+  if (identity?.owner) return identity.owner === self.value
+  return administers(request.bunker) || identity?.my_role === 'lead'
+}
 /** "Brand B on Root": the identity and the bunker a request is held on, named with several bunkers. */
 function heldOn(request: OnBunker<PendingApproval>): string {
   const identity = identityOf(request)?.label ?? (request.identity_pubkey ? `${request.identity_pubkey.slice(0, 8)}…` : 'its primary identity')
   return `${identity} on ${bunkerLabel(request.bunker)}`
 }
 const self = computed(() => auth.state.value.status === 'signed-in' ? auth.state.value.pubkey : '')
+/** Who decides what is listed. Requests on a member's own key are theirs alone (#138), even when they
+ * also administer the bunker or lead a department. */
+const explainer = computed(() => {
+  const decides = isAdministrator.value || isLead.value
+  if (mine.value.length) {
+    return `Nothing below is signed until it is approved. You decide the requests held on your own key; ${decides ? 'an administrator or a lead of its department' : 'an administrator'} decides the rest.`
+  }
+  return decides
+    ? 'Nothing below is signed until an administrator or a lead of its department approves it.'
+    : 'An administrator must approve these before the bunker signs them.'
+})
 
 const { data, error, refresh } = useAllBunkers<PendingApproval>('/approvals', 'approvals')
 const requests = computed(() => data.value ?? [])
@@ -205,7 +225,7 @@ function exact(iso: string): string {
       color="neutral"
       variant="subtle"
       icon="i-lucide-shield-check"
-      :title="isAdministrator || isLead ? 'Nothing below is signed until an administrator or a lead of its department approves it.' : 'An administrator must approve these before the bunker signs them.'"
+      :title="explainer"
       description="Requests that nobody decides time out, and nothing is signed. The app is told either way."
       data-testid="approvals-explainer"
     />

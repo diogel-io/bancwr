@@ -21,10 +21,11 @@ const roles = ROLES.map(value => ({ label: ROLE_LABELS[value], value }))
 // The departments a new member joins (#103, #147), offered only on a bunker with several
 // identities: the primary preselected, as the bunker grants it when none is named. Administrator
 // only identities have no members, so they are not offered. With several bunkers (#151), this is
-// the default bunker's team, so only that bunker's identities are offered and named.
+// the default bunker's team, so only that bunker's identities are offered and named. Members' own
+// keys (#138) are no department: nobody joins them.
 const { list: everyBunkers } = useIdentities()
 const bunkers = useBunkers()
-const allIdentities = computed(() => onDefaultBunker(everyBunkers.value, bunkers.bunkers.value))
+const allIdentities = computed(() => onDefaultBunker(everyBunkers.value, bunkers.bunkers.value).filter(identity => !identity.owner))
 const several = computed(() => allIdentities.value.length > 1)
 const identities = computed(() => allIdentities.value.filter(identity => !identity.admin_only))
 const chosenIdentities = ref<string[]>([])

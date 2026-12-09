@@ -36,7 +36,13 @@ futures-util = { version = "0.3", default-features = false }
 nostr-relay-pool = "0.39"
 
 
+[features]
+# Test hooks the integration tests need, never in a release build (#138).
+test-support = []
+
 [dev-dependencies]
+# The crate itself, with its test hooks, for its own tests.
+bunker = { path = ".", features = ["test-support"] }
 tempfile = "3"
 reqwest = { version = "0.12", features = ["json"] }
 tower = { version = "0.4", features = ["util"] }
@@ -180,6 +186,10 @@ path = "tests/unit/departments_db_test.rs"
 [[test]]
 name = "departments_test"
 path = "tests/integration/departments_test.rs"
+
+[[test]]
+name = "owned_identity_test"
+path = "tests/integration/owned_identity_test.rs"
 
 [[test]]
 name = "member_proof_test"

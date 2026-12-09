@@ -1,7 +1,8 @@
 <script setup lang="ts">
 // Apps connected to the bunker for the signed-in member (#31), over #53's connections: every app
 // signs as one of the bunker's identities, authorised for a member. For administrators and signers
-// (#77): signers see and revoke theirs, administrators all. Administrators issue tokens for admins
+// (#77): signers see and revoke theirs, administrators all but those on another member's own key
+// (#138). Administrators issue tokens for admins
 // and signers; signers issue, see and revoke their own (#142), and a department lead their
 // departments' as well, for its members (#147). An app that shows its own
 // nostrconnect:// code is connected here too, under the same rules (#148). With several bunkers
@@ -10,11 +11,11 @@
 import { isForbidden } from '~/utils/access'
 
 const {
-  pubkey, isAdministrator, administers, managesAny, severalBunkers, connections, tokens, team, memberName, revoke, revokeToken, issue, preview, connectApp
+  pubkey, isAdministrator, administers, managesAny, severalBunkers, connections, tokens, team, memberName, refresh, revoke, revokeToken, issue, preview, connectApp
 } = useConnections()
 
 // The identities (#103): named on each row, and chosen when issuing, only once there are several.
-const { list: identities, several } = useIdentities()
+const { list: identities, several, mine } = useIdentities()
 const { label: bunkerName } = useBunkers()
 
 /** The identity a row signs as, on its own bunker: each bunker has its own primary (#151). */
@@ -63,10 +64,13 @@ async function act(work: () => Promise<void>) {
           color="neutral"
           variant="subtle"
           icon="i-lucide-info"
-          title="These apps sign as this bunker's key, not your own."
+          :title="mine.length ? 'These apps sign as one of this bunker\'s keys, or as your own key under My key.' : 'These apps sign as this bunker\'s key, not your own.'"
           description="Each was authorised for you, by you or an administrator, and can sign only the kinds listed."
           data-testid="connections-explainer"
         />
+
+        <!-- The member's own key, held by the bunker (#138): only they use it. -->
+        <IdentitiesOwnKeySection @removed="refresh" />
 
         <UAlert
           v-if="actionError"

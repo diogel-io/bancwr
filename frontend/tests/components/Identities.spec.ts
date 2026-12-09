@@ -80,7 +80,7 @@ for (const method of ['PUT', 'DELETE'] as const) {
 }
 registerEndpoint('/api/bunker/team', {
   method: 'GET',
-  handler: () => []
+  handler: () => [{ id: '5', name: 'Sam', pubkey: SAM, npub: 'npub1sam', role: 'signer' }]
 })
 registerEndpoint('/api/bunker/team', {
   method: 'POST',
@@ -131,6 +131,18 @@ describe('Identities', () => {
     await component.find(`[data-identity="${BRAND}"] input`).setValue('Brand Bee')
     await component.findAll(`[data-identity="${BRAND}"] button`).find(b => b.text() === 'Save')!.trigger('click')
     await vi.waitFor(() => expect(state.calls).toEqual([{ method: 'PATCH', path: BRAND, body: { label: 'Brand Bee' } }]))
+  })
+
+  it('lists a member\'s own key with its owner, and offers nothing to do with it (#138)', async () => {
+    const owned = '3'.repeat(64)
+    state.identities = [...two(), { pubkey: owned, npub: 'npub1owned', label: 'Sam', is_primary: false, available: true, owner: SAM }]
+    const component = await mount(inApp(IdentitiesSection), { attachTo: document.body })
+    const row = component.find(`[data-identity="${owned}"]`)
+    expect(row.find('[data-testid="identity-owned"]').text()).toBe('A member\'s own key')
+    await vi.waitFor(() => expect(row.find('[data-testid="identity-owner"]').text()).toContain('Only its owner, Sam (npub1'))
+    expect(row.find('[data-testid="identity-owner"]').text()).toContain('bunker remove-key --identity')
+    expect(row.find('[data-testid="identity-edit-links"]').exists()).toBe(false)
+    expect(row.findAll('button')).toHaveLength(0)
   })
 
   it('links each loaded identity to its profile, follows and relays (#150)', async () => {

@@ -2,9 +2,9 @@
 //!
 //! | Route | Who |
 //! |-------|-----|
-//! | `GET /api/bunker/approvals` | administrator and signer: administrators see all, signers their own, and a lead also their department's (#147) |
-//! | `POST /api/bunker/approvals/:id/approve` | administrator, and a lead of the department whose identity the connection signs as (#147) |
-//! | `POST /api/bunker/approvals/:id/reject` | administrator, and a lead of that department (#147) |
+//! | `GET /api/bunker/approvals` | administrator and signer: administrators see all but those on another member's own key (#138), signers their own, and a lead also their department's (#147) |
+//! | `POST /api/bunker/approvals/:id/approve` | administrator, and a lead of the department whose identity the connection signs as (#147); on a member's own key, its owner alone (#138) |
+//! | `POST /api/bunker/approvals/:id/reject` | administrator, and a lead of that department (#147); on a member's own key, its owner alone (#138) |
 //!
 //! A request waiting for approval shows what will be signed: its kind, content, tags, `created_at`
 //! and event id. Approving names that event id, so an approver approves exactly what they saw.
@@ -19,6 +19,10 @@
 //! and the leads of the department whose identity the connection signs as, their own requests
 //! included. On an administrator only identity, administrators alone decide. Signers list their own
 //! requests waiting, but don't decide them.
+//!
+//! On a member's own key (#138), amendment 3 to the signing approval ADR: its owner alone lists and
+//! decides its held requests, their own apps' included. Administrators and leads neither list nor
+//! decide them, and don't see their events.
 use crate::approvals::{Held, Pending};
 use crate::connections_api::{api_error, caller, ApiError};
 use crate::nip46::{ApprovalError, ApprovalScope};
@@ -144,11 +148,24 @@ fn not_found() -> ApiError {
 }
 
 /// Requests waiting for approval, oldest first: an administrator sees all, anyone else their own,
-/// and a lead also those that would sign as their department's identity (#147).
+/// and a lead also those that would sign as their department's identity (#147). Those on a member's
+/// own key (#138) are its owner's alone: nobody else sees them, administrators included.
 /// GET /api/bunker/approvals
 pub async fn list_approvals(State(state): State<AppState>, who: Option<Extension<Caller>>) -> Result<Json<Vec<ApprovalResponse>>, ApiError> {
     let (pubkey, administrator) = caller(who);
     let mut pending = state.nip46_handler.pending_approvals(None);
+    // A member's own key (#138): its owner's alone, administrators' and leads' views included.
+    let mut owners = std::collections::HashMap::new();
+    for request in &pending {
+        if let Some(identity) = request.connection.identity_pubkey.as_deref() {
+            if !owners.contains_key(identity) {
+                let owner = state.db.identity_owner(Some(identity)).map_err(crate::connections_api::database_error)?;
+                owners.insert(identity.to_string(), owner);
+            }
+        }
+    }
+    let owner_of = |request: &Pending| request.connection.identity_pubkey.as_deref().and_then(|identity| owners.get(identity).cloned().flatten());
+    pending.retain(|request| owner_of(request).is_none_or(|owner| owner == pubkey));
     if !administrator {
         let led = state.db.led_identities(&pubkey).map_err(crate::connections_api::database_error)?;
         pending.retain(|request| {
@@ -169,18 +186,28 @@ pub async fn list_approvals(State(state): State<AppState>, who: Option<Extension
 }
 
 /// Whether the caller may decide the waiting request `id` (#147): an administrator, or a lead of
-/// the department whose identity its connection signs as, read from the database now. Anyone who
-/// leads no department is a 403 before the request is looked up. A lead is refused someone else's
-/// request outside their departments with a 404, as an unknown one is, and their own with a 403.
+/// the department whose identity its connection signs as, read from the database now. A request
+/// on a member's own key (#138) is its owner's alone: anyone else is told nothing waits. The
+/// request is looked up once, so every rule below reads the same request. Otherwise, anyone who
+/// leads no department is a 403. A lead is refused someone else's request outside their
+/// departments with a 404, as an unknown one is, and their own with a 403.
 fn may_decide(state: &AppState, id: Uuid, pubkey: &str, administrator: bool) -> Result<(), ApiError> {
+    let waiting = state.nip46_handler.pending_approval(id);
+    if let Some(waiting) = &waiting {
+        if let Some(owner) = state.db.identity_owner(waiting.connection.identity_pubkey.as_deref()).map_err(crate::connections_api::database_error)? {
+            return if !pubkey.is_empty() && owner == pubkey { Ok(()) } else { Err(not_found()) };
+        }
+    }
     if administrator {
-        return Ok(());
+        // Nothing waits under this id, so there's nothing to decide. It may be in an owner's hands
+        // and be put back if their decision fails; it's still theirs then.
+        return waiting.map(|_| ()).ok_or_else(not_found);
     }
     let forbidden = || api_error(StatusCode::FORBIDDEN, "forbidden", "Only an administrator or a lead of this department can decide this request.");
     if !state.db.leads_any_department(pubkey).map_err(crate::connections_api::database_error)? {
         return Err(forbidden());
     }
-    let waiting = state.nip46_handler.pending_approval(id).ok_or_else(not_found)?;
+    let waiting = waiting.ok_or_else(not_found)?;
     if state.db.may_lead(pubkey, waiting.connection.identity_pubkey.as_deref()).map_err(crate::connections_api::database_error)? {
         return Ok(());
     }

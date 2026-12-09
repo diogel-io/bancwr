@@ -334,6 +334,15 @@ impl Nip46Handler {
         self.approvals.get(id)
     }
 
+    /// The queue of requests waiting for approval itself, so a test can hold a request as a
+    /// decision in progress does and put it back (#138). Only built with the `test-support`
+    /// feature, which only the crate's own tests turn on: the routes decide through
+    /// `approve_with` and `reject_with`, and can't reach the queue.
+    #[cfg(feature = "test-support")]
+    pub fn approval_queue(&self) -> &ApprovalQueue {
+        &self.approvals
+    }
+
     /// Requests waiting for approval, oldest first: all, or those for `for_pubkey`.
     pub fn pending_approvals(&self, for_pubkey: Option<&str>) -> Vec<Pending> {
         self.approvals.list(for_pubkey)

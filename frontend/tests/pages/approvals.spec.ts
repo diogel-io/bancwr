@@ -233,6 +233,43 @@ describe('Approvals page', () => {
     await vi.waitFor(() => expect(state.decisions).toEqual([{ path: 'approve', body: { event_id: 'e'.repeat(64) } }]))
   })
 
+  it('lets a member decide the requests held on their own key, and nobody else see them (#138)', async () => {
+    const mine = '6'.repeat(64)
+    state.identities = [
+      { pubkey: 'e'.repeat(64), npub: 'npub1e', label: 'Primary', is_primary: true, available: true },
+      { pubkey: mine, npub: 'npub1mine', label: 'Gary', is_primary: false, available: true, owner: me }
+    ]
+    state.pending = [waiting({ identity_pubkey: mine, member_pubkey: me, member_name: 'Gary' })]
+    const component = await mount('signer')
+    await vi.waitFor(() => expect(component.find('[data-approval="p1"] [data-testid="approval-approve"]').exists()).toBe(true))
+    expect(component.find('[data-testid="approvals-explainer"]').text()).toContain('You decide the requests held on your own key')
+    await component.find('[data-approval="p1"] [data-testid="approval-approve"]').trigger('click')
+    await vi.waitFor(() => expect(state.decisions).toEqual([{ path: 'approve', body: { event_id: 'e'.repeat(64) } }]))
+  })
+
+  it('tells an administrator who keeps their own key that its requests are theirs alone (#138)', async () => {
+    const mine = '6'.repeat(64)
+    state.identities = [
+      { pubkey: 'e'.repeat(64), npub: 'npub1e', label: 'Primary', is_primary: true, available: true },
+      { pubkey: mine, npub: 'npub1mine', label: 'Gary', is_primary: false, available: true, owner: me }
+    ]
+    state.pending = [waiting({ identity_pubkey: mine, member_pubkey: me, member_name: 'Gary' })]
+    const component = await mount('administrator')
+    await vi.waitFor(() => expect(component.find('[data-testid="approvals-explainer"]').text()).toContain('You decide the requests held on your own key'))
+    expect(component.find('[data-testid="approvals-explainer"]').text()).toContain('an administrator or a lead of its department decides the rest')
+  })
+
+  it('gives an administrator no buttons on a request held on a member\'s own key (#138)', async () => {
+    // The bunker never lists one to them; were it to, the console still offers no decision.
+    const theirs = '5'.repeat(64)
+    state.identities = [{ pubkey: theirs, npub: 'npub1bobs', label: 'Bob\'s key', is_primary: false, available: true, owner: 'b'.repeat(64) }]
+    state.pending = [waiting({ identity_pubkey: theirs })]
+    const component = await mount('administrator')
+    await flushPromises()
+    expect(component.find('[data-approval="p1"]').exists()).toBe(true)
+    expect(component.find('[data-approval="p1"] [data-testid="approval-approve"]').exists()).toBe(false)
+  })
+
   // What the approver reads is what would be signed (#156).
 
   it('shows hidden and direction-changing characters as markers, with a warning, and approves the event id shown', async () => {

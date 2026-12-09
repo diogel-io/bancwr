@@ -27,6 +27,8 @@ const state = vi.hoisted(() => ({
   issueStatus: 200,
   deleted: [] as string[],
   issued: [] as unknown[],
+  ownIssued: [] as unknown[],
+  removedKeys: [] as string[],
   identities: [] as unknown[],
   bunkers: [] as unknown[],
   root: { connections: [] as unknown[], tokens: [] as unknown[], identities: [] as unknown[] }
@@ -87,6 +89,24 @@ registerEndpoint('/api/bunker/connections/tokens', {
     return { id: 't9', uri: `bunker://${identity}?relay=wss%3A%2F%2Frelay.example&secret=${'f'.repeat(64)}`, for_pubkey: me, kinds: [1, 7], methods: [], connection_lifetime_hours: null, rate_per_minute: 60, rate_burst: 20, approval_kinds: [], expires_at: new Date(Date.now() + 86_400_000).toISOString(), identity_pubkey: identity }
   }
 })
+// A member's own key (#138): its own route, and removing it.
+registerEndpoint('/api/bunker/connections/own-tokens', {
+  method: 'POST',
+  handler: async (event) => {
+    const body = await readBody(event)
+    state.ownIssued.push(body)
+    const identity = (body as { identity: string }).identity
+    return { id: 't7', uri: `bunker://${identity}?relay=wss%3A%2F%2Frelay.example&secret=${'f'.repeat(64)}`, for_pubkey: me, kinds: [1], methods: [], connection_lifetime_hours: null, rate_per_minute: 60, rate_burst: 20, approval_kinds: (body as { approval_kinds?: number[] }).approval_kinds ?? [], expires_at: new Date(Date.now() + 86_400_000).toISOString(), identity_pubkey: identity }
+  }
+})
+registerEndpoint(`/api/bunker/identities/${'6'.repeat(64)}`, {
+  method: 'DELETE',
+  handler: () => {
+    state.removedKeys.push('6'.repeat(64))
+    state.identities = (state.identities as BunkerIdentity[]).filter(i => i.pubkey !== '6'.repeat(64))
+    return { success: true, connections_revoked: 0, tokens_revoked: 0 }
+  }
+})
 registerEndpoint('/api/bunker/connections/c1', {
   method: 'DELETE',
   handler: () => {
@@ -128,7 +148,7 @@ describe('Connections page', () => {
     // Set rather than cleared: a page still mounted reads it (#151).
     useState('bunkers').value = []
     useState('bunkers-loaded').value = false
-    Object.assign(state, { connections: [], tokens: [], listStatus: 200, issueStatus: 200, deleted: [], issued: [], identities: [], bunkers: [], root: { connections: [], tokens: [], identities: [] } })
+    Object.assign(state, { connections: [], tokens: [], listStatus: 200, issueStatus: 200, deleted: [], issued: [], ownIssued: [], removedKeys: [], identities: [], bunkers: [], root: { connections: [], tokens: [], identities: [] } })
   })
 
   it('always explains that apps sign as the bunker\'s key', async () => {
@@ -187,6 +207,77 @@ describe('Connections page', () => {
     await flushPromises()
     const offered = [...document.body.querySelectorAll('[role="option"]')].map(o => o.textContent?.trim())
     expect(offered).toEqual(['Primary', 'Brand B'])
+  })
+
+  it('shows no My key section to a member without one (#138)', async () => {
+    const component = await mount('signer')
+    expect(component.find('[data-testid="own-key-section"]').exists()).toBe(false)
+  })
+
+  it('shows a signer their own key, issues on it through its own route with approval, and removes it (#138)', async () => {
+    const mine = '6'.repeat(64)
+    state.identities = [
+      { pubkey: 'e'.repeat(64), npub: 'npub1e', label: 'Primary', is_primary: true, available: true },
+      { pubkey: mine, npub: 'npub1mine', label: 'Gary', is_primary: false, available: true, owner: me, usage: { connections: 0, tokens: 2 } }
+    ] satisfies BunkerIdentity[]
+    const component = await mount('signer')
+    await flushPromises()
+    const section = component.find('[data-testid="own-key-section"]')
+    expect(section.exists()).toBe(true)
+    expect(section.text()).toContain('npub1mine')
+    expect(section.text()).toContain('two keys')
+    expect(component.find('[data-testid="connections-explainer"]').text()).toContain('your own key')
+
+    const form = component.find('[data-testid="issue-token"]')
+    await form.find('#issue-token-identity').trigger('click')
+    await flushPromises()
+    ;([...document.body.querySelectorAll('[role="option"]')].find(o => o.textContent?.trim() === 'Gary') as HTMLElement).dispatchEvent(new Event('pointerup', { bubbles: true }))
+    await flushPromises()
+    // Their own: for themselves only, with approval they decide.
+    expect(form.find('#issue-token-for').exists()).toBe(false)
+    await vi.waitFor(() => expect(form.find('[data-testid="issue-token-approval"]').exists()).toBe(true))
+    expect(form.find('[data-testid="issue-token-approval"]').text()).toContain('You approve each')
+    await form.find('input[maxlength="100"]').setValue('My phone')
+    await form.find('[data-testid="issue-token-approval"]').find('#issue-token-approval-1').trigger('click')
+    await form.trigger('submit')
+    await vi.waitFor(() => expect(state.ownIssued).toHaveLength(1))
+    expect(state.issued).toHaveLength(0)
+    expect(state.ownIssued[0]).toMatchObject({ for_pubkey: me, identity: mine, approval_kinds: [1] })
+
+    await section.find('[data-testid="own-key-remove"]').trigger('click')
+    const confirm = component.find('[data-testid="own-key-remove-confirm"]')
+    expect(confirm.text()).toContain('0 connected apps and 2 unused connection tokens')
+    expect(state.removedKeys).toEqual([])
+    await confirm.findAll('button')[0]!.trigger('click')
+    await vi.waitFor(() => expect(state.removedKeys).toEqual([mine]))
+    await vi.waitFor(() => expect(component.find('[data-testid="own-key-removed"]').exists()).toBe(true))
+    // With no key left, once the list has reloaded, the card no longer says the member has two.
+    await vi.waitFor(() => expect(component.find('[data-testid="own-key-section"]').text()).not.toContain('two keys'))
+  })
+
+  it('never offers an administrator another member\'s own key under Sign as (#138)', async () => {
+    const brand = '9'.repeat(64)
+    state.identities = [
+      { pubkey: 'e'.repeat(64), npub: 'npub1e', label: 'Primary', is_primary: true, available: true, members: [me, other] },
+      { pubkey: brand, npub: 'npub1brand', label: 'Brand B', is_primary: false, available: true, members: [] },
+      { pubkey: '5'.repeat(64), npub: 'npub1bobs', label: 'Bob\'s key', is_primary: false, available: true, owner: other }
+    ] satisfies BunkerIdentity[]
+    const component = await mount('administrator')
+    await flushPromises()
+    expect(component.find('[data-testid="own-key-section"]').exists()).toBe(false)
+    const form = component.find('[data-testid="issue-token"]')
+    for (const member of ['Gary (you)', 'Bob']) {
+      await form.find('#issue-token-for').trigger('click')
+      await flushPromises()
+      ;([...document.body.querySelectorAll('[role="option"]')].find(o => o.textContent?.trim() === member) as HTMLElement).dispatchEvent(new Event('pointerup', { bubbles: true }))
+      await flushPromises()
+      await form.find('#issue-token-identity').trigger('click')
+      await flushPromises()
+      const offered = [...[...document.body.querySelectorAll('[role="listbox"]')].pop()!.querySelectorAll('[role="option"]')].map(o => o.textContent?.trim())
+      expect(offered).not.toContain('Bob\'s key')
+      document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+      await flushPromises()
+    }
   })
 
   it('lists a signer\'s own unused tokens (#142)', async () => {

@@ -39,6 +39,7 @@ const MIGRATIONS: &[(&str, Migration)] = &[
     ("remember handled NIP-46 requests", nip46_handled_events),
     ("ask before refusing ungranted requests", nip46_ask_ungranted),
     ("keep members' bunker sessions", member_sessions),
+    ("let a member own an identity", owned_identities),
 ];
 
 /// The version a fully migrated database is at.
@@ -687,4 +688,14 @@ fn member_sessions(tx: &Transaction) -> anyhow::Result<()> {
         CREATE INDEX IF NOT EXISTS idx_member_sessions_expires_at ON member_sessions (expires_at);",
     )?;
     Ok(())
+}
+
+/// 23. A member's own key, held as an identity (#138, member key custody ADR). `owner_pubkey` is
+///     the member it belongs to, by the key they sign in to the console with (hex), or NULL for the
+///     bunker's own identities, so every existing identity keeps its meaning. Only its owner may use
+///     an owned identity: no grant applies to it and administrators have no access to it. It never
+///     makes grants matter, so a bunker whose only other identities are owned behaves as a
+///     single-key bunker for everyone else.
+fn owned_identities(tx: &Transaction) -> anyhow::Result<()> {
+    add_missing_columns(tx, &[("identities", "owner_pubkey", "TEXT")])
 }

@@ -90,8 +90,9 @@ A change to any of these needs the security review:
   log, `backend/src/audit.rs` and `backend/src/logs_api.rs`, which record, export and prune it, and
   `backend/src/migrations.rs`
 - `backend/src/key_store.rs`, `backend/src/signer.rs`, `backend/src/config.rs` and
-  `backend/src/main.rs`, which encrypt, decrypt and load the key and the secrets, and seed the first
-  administrator
+  `backend/src/main.rs`, which encrypt, decrypt and load the key and the secrets, add and remove
+  identities at the command line (`import-key --add`, and `remove-key` for a member's own key, #138),
+  and seed the first administrator
 - `backend/src/backup.rs`, which writes and restores the encrypted backup archives
 - `backend/src/console_signing.rs` and the signing route in `backend/src/identities_api.rs`, which
   sign an identity's profile, follows and relays for an administrator or a lead of its department
@@ -140,6 +141,10 @@ A change to any of these needs the security review:
 - [ ] Nothing signs through NIP-46 without a connection token an administrator issued, and a
       connection signs only the kinds it was granted, while its member may sign. There is still no
       "sign anything" route (T8).
+- [ ] A member's own key (#138) stays its owner's alone: `own-tokens` issues only for the caller
+      on a key they own, every other identity route refuses it with `owned_identity`, and its held
+      requests are listed and decided by the owner only. A change that lets anyone else use,
+      grant or decide on it needs the member key custody ADR changed first (T5, T8).
 - [ ] The one exception is `POST /api/bunker/identities/:pubkey/sign` (#150): no token, but
       administrators and the leads of the identity's department only (#147), as one of the
       bunker's identities, and only kinds 0, 3, 10002 and a Blossom upload authorisation (24242),

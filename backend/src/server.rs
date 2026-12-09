@@ -334,6 +334,14 @@ pub async fn add_team_member(
         for key in keys {
             let parsed = PublicKey::parse(key.trim()).map_err(|_| (StatusCode::BAD_REQUEST, "Invalid identity".to_string()))?;
             let identity = state.keyring.identity_of(&parsed).await.ok_or((StatusCode::BAD_REQUEST, "Invalid identity".to_string()))?;
+            // A member's own key (#138) is never granted to anyone.
+            let owner = state.db.identity_owner(identity.as_deref()).map_err(|e| {
+                error!("Failed to look up identities: {}", e);
+                (StatusCode::INTERNAL_SERVER_ERROR, "Database error".to_string())
+            })?;
+            if owner.is_some() {
+                return Err(TeamError::json(StatusCode::BAD_REQUEST, "owned_identity", "That is a member's own key, which nobody else can be granted."));
+            }
             named.push(identity);
         }
     }
@@ -522,13 +530,16 @@ pub fn create_router(state: AppState) -> Router {
     // Also the service identity's: sign-in looks the presented key up before any session exists.
     let lookup = Router::new().route("/api/bunker/team/by-pubkey/:pubkey", get(get_team_member_by_pubkey));
     // Administrators and signers, each scoped to the caller: their connection tokens (#142) and
-    // connections, and revoking one (#53, #31; an administrator sees and revokes any), and their
+    // connections, and revoking one (#53, #31; an administrator sees and revokes any but those on
+    // another member's own key, #138), and their
     // own recent signatures (#77).
     let signer = Router::new()
         // NIP-46 connection tokens (#53), only for a member who can sign (#77). Administrators
         // issue for any such member, list and revoke all; signers only their own (#142).
         .route("/api/bunker/connections/tokens", post(crate::connections_api::issue_token).get(crate::connections_api::list_tokens))
         .route("/api/bunker/connections/tokens/:id", delete(crate::connections_api::revoke_token))
+        // A token that signs as the caller's own key (#138): for themselves, on a key they own.
+        .route("/api/bunker/connections/own-tokens", post(crate::connections_api::issue_own_token))
         .route("/api/bunker/connections", get(crate::connections_api::list_connections))
         // Connecting an app from its own nostrconnect:// code (#148): the same people, under the
         // same rules, as issuing a token.
@@ -536,7 +547,8 @@ pub fn create_router(state: AppState) -> Router {
         .route("/api/bunker/connections/nostrconnect", post(crate::connections_api::connect_nostrconnect))
         .route("/api/bunker/connections/:id", delete(crate::connections_api::revoke_connection))
         .route("/api/bunker/logs/mine", get(get_my_logs))
-        // Requests held for approval (#102): administrators see all, signers their own.
+        // Requests held for approval (#102): administrators see all but those on another member's
+        // own key (#138), leads also their departments' (#147), signers their own.
         .route("/api/bunker/approvals", get(crate::approvals_api::list_approvals))
         // The identities each may sign as (#103): administrators see all.
         .route("/api/bunker/identities", get(crate::identities_api::list_identities).post(crate::identities_api::create_identity))

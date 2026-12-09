@@ -4,6 +4,7 @@ import Team from '../../app/pages/team/index.vue'
 import { clearNuxtData } from '#imports'
 import { createError, readBody } from 'h3'
 import { signInAs } from '../helpers/session'
+import { flushPromises } from '@vue/test-utils'
 
 describe('Team page', () => {
   beforeEach(async () => {
@@ -98,5 +99,19 @@ describe('Team page', () => {
     const component = await mountSuspended(Team)
 
     expect(component.find('[data-testid="forbidden-notice"]').text()).toContain('Your role no longer allows this page')
+  })
+
+  it('offers no department picker for a member\'s own key (#138)', async () => {
+    registerEndpoint('/api/bunker/team', { method: 'GET', handler: () => [] })
+    registerEndpoint('/api/bunker/identities', () => [
+      { pubkey: 'e'.repeat(64), npub: 'npub1primary', label: 'Primary', is_primary: true, available: true, members: [] },
+      { pubkey: 'f'.repeat(64), npub: 'npub1mine', label: 'Gary\'s key', is_primary: false, available: true, owner: 'a'.repeat(64) }
+    ])
+
+    const component = await mountSuspended(Team)
+    await flushPromises()
+
+    expect(component.find('[data-testid="team-member-identities"]').exists()).toBe(false)
+    expect(component.text()).not.toContain('Gary\'s key')
   })
 })

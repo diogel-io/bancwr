@@ -133,7 +133,7 @@ fn once_a_lead_was_appointed_grants_keep_deciding_after_the_last_lead_steps_down
 fn an_administrator_only_identity_refuses_grants_and_leads() {
     let (db, admin, signer) = bunker();
     let root = hex();
-    db.add_identity_with(&root, "Company root", "line", None, NewIdentity { admin_only: true, lead: None }, Utc::now()).unwrap().unwrap();
+    db.add_identity_with(&root, "Company root", "line", None, NewIdentity { admin_only: true, lead: None, owner: None }, Utc::now()).unwrap().unwrap();
     assert!(db.find_identity(&root).unwrap().unwrap().admin_only);
 
     assert_eq!(db.grant_identity_as(Some(&root), &signer, DepartmentRole::Member, None, Utc::now()).unwrap(), GrantOutcome::AdminOnly);
@@ -188,7 +188,7 @@ fn a_lead_who_creates_an_identity_leads_its_new_department() {
     let sales = add(&db, "Sales");
     db.grant_identity_as(Some(&sales), &signer, DepartmentRole::Lead, None, Utc::now()).unwrap();
     let marketing = hex();
-    db.add_identity_with(&marketing, "Marketing", "line", Some(&signer), NewIdentity { admin_only: false, lead: Some(&signer) }, Utc::now())
+    db.add_identity_with(&marketing, "Marketing", "line", Some(&signer), NewIdentity { admin_only: false, lead: Some(&signer), owner: None }, Utc::now())
         .unwrap()
         .unwrap();
     assert!(db.may_lead(&signer, Some(&marketing)).unwrap());
@@ -231,7 +231,7 @@ fn the_primary_grants_made_when_grants_start_to_matter_are_each_recorded() {
 fn registering_a_member_into_an_administrator_only_department_stores_nothing() {
     let (db, admin, _) = bunker();
     let root = hex();
-    db.add_identity_with(&root, "Company root", "line", None, NewIdentity { admin_only: true, lead: None }, Utc::now()).unwrap().unwrap();
+    db.add_identity_with(&root, "Company root", "line", None, NewIdentity { admin_only: true, lead: None, owner: None }, Utc::now()).unwrap().unwrap();
     let new = hex();
     let outcome = db.add_team_member_with("Paul", &new, Role::Signer, Some(&admin), None, Departments::Named(&[Some(root.clone())])).unwrap();
     assert_eq!(outcome, AddMemberOutcome::AdminOnly);
@@ -243,7 +243,7 @@ fn registering_a_member_into_an_administrator_only_department_stores_nothing() {
 fn a_member_who_leads_nothing_now_cannot_start_a_department() {
     let (db, _, signer) = bunker();
     let key = hex();
-    let refused = db.add_identity_with(&key, "Marketing", "line", Some(&signer), NewIdentity { admin_only: false, lead: Some(&signer) }, Utc::now()).unwrap();
+    let refused = db.add_identity_with(&key, "Marketing", "line", Some(&signer), NewIdentity { admin_only: false, lead: Some(&signer), owner: None }, Utc::now()).unwrap();
     assert_eq!(refused, Err(AddIdentityRefusal::NotALead));
     assert!(db.find_identity(&key).unwrap().is_none());
 }

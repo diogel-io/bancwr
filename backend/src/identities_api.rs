@@ -5,7 +5,7 @@
 //! | `GET /api/bunker/identities` | administrator and signer: administrators see all with their members and leads, signers those they may use, a lead with their department's members and leads |
 //! | `POST /api/bunker/identities` | administrator, and a lead of any department, who leads the new one (#147) |
 //! | `PATCH /api/bunker/identities/:pubkey` | administrator; a lead of its department may rename it (#147); only an administrator marks it administrator only |
-//! | `DELETE /api/bunker/identities/:pubkey` | administrator, and a lead of its department (#147) |
+//! | `DELETE /api/bunker/identities/:pubkey` | administrator, and a lead of its department (#147); a member's own key, its owner alone (#138) |
 //! | `PUT /api/bunker/identities/:pubkey/members/:member` | administrator; a lead of its department grants it as a `member` (#147); only an administrator appoints a lead |
 //! | `DELETE /api/bunker/identities/:pubkey/members/:member` | administrator; a lead of its department removes a `member`, or themselves (#147) |
 //! | `POST /api/bunker/identities/:pubkey/sign` | administrator, and a lead of its department (#147) |
@@ -29,6 +29,13 @@
 //! `console_signing` allows and nothing else. Each signature is logged under the administrator and
 //! marked as the console's. Who may do so is decided in `may_manage`, as for a lead of its
 //! department (#147).
+//!
+//! A member's own key (#138, member key custody ADR) is added only at the command line, with
+//! `bunker import-key --add --owner`. It belongs to no department and only its owner may use it.
+//! Administrators see it listed with its owner and nothing else: no members, no usage. Renaming,
+//! marking, granting and signing from the console refuse it for everyone (403 `owned_identity`).
+//! Its owner sees it, with what removing it would revoke, and removes it; administrators and leads
+//! are refused (403 `owned_identity`).
 use crate::connections_api::{api_error, caller, database_error, ApiError};
 use crate::console_signing::{self, EventTemplate};
 use crate::db::{AddIdentityRefusal, GrantOutcome, UpdateIdentityOutcome, Identity, NewIdentity, RemoveGrantOutcome, RetireOutcome, MAX_IDENTITY_LABEL_CHARS};
@@ -80,6 +87,9 @@ pub struct IdentityResponse {
     /// When it was retired (#146): listed only with `?retired=true`, for administrators.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub retired_at: Option<DateTime<Utc>>,
+    /// The member whose own key it is (#138), hex: absent for the bunker's own identities.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner: Option<String>,
 }
 
 /// The active connections and unused tokens that sign as an identity.
@@ -150,6 +160,7 @@ async fn response(state: &AppState, identity: Identity, department: Option<Depar
         my_role,
         usage,
         retired_at: identity.retired_at,
+        owner: identity.owner_pubkey,
     }
 }
 
@@ -188,6 +199,18 @@ fn forbidden(message: &str) -> ApiError {
     api_error(StatusCode::FORBIDDEN, "forbidden", message)
 }
 
+/// Refuses a member's own key (#138) on a route that never reaches it, for everyone.
+fn not_owned(identity: &Identity) -> Result<(), ApiError> {
+    match identity.owner_pubkey {
+        Some(_) => Err(owned_identity()),
+        None => Ok(()),
+    }
+}
+
+fn owned_identity() -> ApiError {
+    api_error(StatusCode::FORBIDDEN, "owned_identity", "That is a member's own key. Only they use it, and nobody else can manage it.")
+}
+
 /// Who may create an identity (#146, #147): administrators, and the lead of any department, whose
 /// new identity starts a department they lead.
 fn may_create(state: &AppState, pubkey: &str, administrator: bool) -> Result<(), ApiError> {
@@ -219,7 +242,9 @@ fn may_manage(state: &AppState, pubkey: &str, administrator: bool, identity: &Id
 }
 
 /// Every identity for an administrator, with its members; those the caller may use otherwise.
-/// Retired identities only with `?retired=true`, and only for an administrator (#146).
+/// Retired identities only with `?retired=true`, and only for an administrator (#146). A member's
+/// own key (#138) is listed with its owner: to administrators with nothing else, to its owner
+/// with what removing it would revoke, and to nobody else.
 /// GET /api/bunker/identities
 pub async fn list_identities(
     State(state): State<AppState>,
@@ -237,6 +262,15 @@ pub async fn list_identities(
             continue;
         }
         let reference = identity.reference().map(str::to_string);
+        if let Some(owner) = identity.owner_pubkey.as_deref() {
+            if owner == pubkey {
+                let usage = usage_of(&state, reference.as_deref())?;
+                listed.push(response(&state, identity, None, usage, None).await);
+            } else if administrator {
+                listed.push(response(&state, identity, None, None, None).await);
+            }
+            continue;
+        }
         let my_role = if pubkey.is_empty() { None } else { state.db.find_grant(reference.as_deref(), &pubkey).map_err(database_error)?.and_then(|g| g.role) };
         if administrator || state.db.may_lead(&pubkey, reference.as_deref()).map_err(database_error)? {
             let department = department(&state, reference.as_deref())?;
@@ -284,7 +318,7 @@ pub async fn create_identity(
         return Err(api_error(StatusCode::CONFLICT, "key_in_use", "The generated key is already in use. Try again."));
     }
     // A lead's new identity starts a department they lead (#147), in the same transaction.
-    let new = NewIdentity { admin_only: false, lead: if administrator { None } else { crate::audit::actor(&by) } };
+    let new = NewIdentity { admin_only: false, lead: if administrator { None } else { crate::audit::actor(&by) }, owner: None };
     match state.db.add_identity_with(&pubkey, label, &key_file, crate::audit::actor(&by), new, Utc::now()).map_err(database_error)? {
         Ok(()) => {}
         // No longer a lead by the time it would be stored (#147): read in the same transaction.
@@ -305,15 +339,24 @@ pub async fn create_identity(
 
 /// Retire an identity (#146): revoke every connection and unused token that signs as it, remove
 /// its grants, destroy its encrypted key, and stop answering requests to it. Its signing log and
-/// audit events stay. The primary is never retired. DELETE /api/bunker/identities/:pubkey
+/// audit events stay. The primary is never retired. A member's own key (#138) only its owner
+/// removes; administrators and leads are refused (403 `owned_identity`).
+/// DELETE /api/bunker/identities/:pubkey
 pub async fn retire_identity(State(state): State<AppState>, who: Option<Extension<Caller>>, Path(key): Path<String>) -> Result<Json<Value>, ApiError> {
     let (by, administrator) = caller(who);
     const RETIRE: &str = "Only an administrator or a lead of its department can retire an identity.";
-    may_lead_somewhere(&state, &by, administrator, RETIRE)?;
     let hex = canonical_pubkey(&key).map_err(|_| not_found())?;
-    if !administrator {
-        let identity = find(&state, &key)?;
-        may_manage(&state, &by, administrator, &identity, RETIRE)?;
+    let owner = state.db.identity_owner(Some(&hex)).map_err(database_error)?;
+    let own_key = !by.is_empty() && owner.as_deref() == Some(by.as_str());
+    if !own_key {
+        may_lead_somewhere(&state, &by, administrator, RETIRE)?;
+        if owner.is_some() {
+            return Err(owned_identity());
+        }
+        if !administrator {
+            let identity = find(&state, &key)?;
+            may_manage(&state, &by, administrator, &identity, RETIRE)?;
+        }
     }
     match state.db.retire_identity(&hex, crate::audit::actor(&by), Utc::now()).map_err(database_error)? {
         RetireOutcome::Retired { connections, tokens } => {
@@ -345,6 +388,7 @@ pub async fn rename_identity(
     const EDIT: &str = "Only an administrator or a lead of its department can rename an identity.";
     may_lead_somewhere(&state, &by, administrator, EDIT)?;
     let identity = find(&state, &key)?;
+    not_owned(&identity)?;
     may_manage(&state, &by, administrator, &identity, EDIT)?;
     let label = match request.label.as_deref().map(str::trim) {
         Some(label) if label.is_empty() || label.chars().count() > MAX_IDENTITY_LABEL_CHARS => {
@@ -430,6 +474,7 @@ pub async fn grant_identity(
     const GRANT: &str = "Only an administrator or a lead of this department can add members to it.";
     may_lead_somewhere(&state, &by, administrator, GRANT)?;
     let identity = find(&state, &key)?;
+    not_owned(&identity)?;
     may_manage(&state, &by, administrator, &identity, GRANT)?;
     let role = grant_role(&body)?;
     let member = signing_member(&state, &member)?;
@@ -463,6 +508,7 @@ pub async fn remove_identity_grant(
     const REMOVE: &str = "Only an administrator or a lead of this department can remove members from it.";
     may_lead_somewhere(&state, &by, administrator, REMOVE)?;
     let identity = find(&state, &key)?;
+    not_owned(&identity)?;
     may_manage(&state, &by, administrator, &identity, REMOVE)?;
     let member = canonical_pubkey(&member).map_err(|_| api_error(StatusCode::BAD_REQUEST, "invalid_pubkey", "That is not a valid npub or hex key."))?;
     // A lead removes a member, or themselves; another lead only an administrator (#147). Read in
@@ -497,6 +543,7 @@ pub async fn sign_as_identity(
     const SIGN: &str = "Only an administrator or a lead of its department can edit an identity's profile.";
     may_lead_somewhere(&state, &by, administrator, SIGN)?;
     let identity = find(&state, &key)?;
+    not_owned(&identity)?;
     may_manage(&state, &by, administrator, &identity, SIGN)?;
     let signed = {
         let Some(signer) = state.keyring.signer(identity.reference()).await else {

@@ -9,7 +9,9 @@
 // own (#142): always for themselves, as an identity they are granted, and with no approval kinds,
 // which stay an administrator's control; the bunker refuses anything else. With several bunkers
 // (#151) the identities are every bunker's, each named with its bunker, and the token is issued by
-// the bunker holding the one chosen, for a member of that bunker's team.
+// the bunker holding the one chosen, for a member of that bunker's team. A member's own key held by
+// the bunker (#138) is offered to its owner alone, and issued on its own route, for them, with the
+// approval kinds they choose; nobody else, administrators included, sees it under Sign as.
 import { renderSVG } from 'uqr'
 import type { BunkerIdentity, EncryptionMethod, IssueTokenRequest, IssueTokenResponse, TeamMember } from '#shared/types/bunker'
 import type { OnBunker } from '~/composables/useBunkers'
@@ -30,8 +32,8 @@ const props = defineProps<{
   bunkerLabel?: (bunker: string | undefined) => string
   /** The bunker's identities (#103). The one the token signs as is always named (#137), and with more than one it is chosen. */
   identities?: OnBunker<BunkerIdentity>[]
-  /** Issues on the bunker named, the chosen identity's. */
-  issue: (request: IssueTokenRequest, bunker?: string) => Promise<IssueTokenResponse>
+  /** Issues on the bunker named, the chosen identity's; `own` on the route for the member's own key (#138). */
+  issue: (request: IssueTokenRequest, bunker?: string, own?: boolean) => Promise<IssueTokenResponse>
 }>()
 
 const EXPIRY = [
@@ -42,7 +44,7 @@ const EXPIRY = [
 
 const forPubkey = ref(props.self)
 const {
-  identity, choosesIdentity, identityItems, chosenIdentity, administrator, manages, describeIdentity, signsAs, noIdentity, memberItems, identityRequest
+  identity, choosesIdentity, identityItems, chosenIdentity, administrator, owned, manages, describeIdentity, signsAs, noIdentity, memberItems, identityRequest
 } = useIdentityChoice(props, forPubkey)
 const label = ref('')
 const preset = ref<number | 'custom' | 'none'>(0)
@@ -121,7 +123,9 @@ const ERRORS: Record<string, string> = {
   approval_admin_only: 'Only an administrator or a lead of this department can require approval.',
   not_your_department: 'That member is not in this department.',
   invalid_identity: 'That is not one of this bunker\'s identities.',
-  invalid_kinds: 'Choose at least one kind the app may sign, or a method it may call.'
+  invalid_kinds: 'Choose at least one kind the app may sign, or a method it may call.',
+  owned_identity: 'That is a member\'s own key. Only they can issue a token for it.',
+  not_your_identity: 'You can only issue a token for your own key, or as one of the bunker\'s identities.'
 }
 
 /** The chosen rate limit, or nothing for the default. */
@@ -136,7 +140,7 @@ async function submit() {
   error.value = undefined
   try {
     issued.value = await props.issue({
-      for_pubkey: manages.value ? forPubkey.value : props.self,
+      for_pubkey: manages.value && !owned.value ? forPubkey.value : props.self,
       label: label.value.trim(),
       kinds: kinds.value.kinds,
       methods: methods.value,
@@ -146,7 +150,7 @@ async function submit() {
       ...(manages.value && approvalKinds.value.length ? { approval_kinds: approvalKinds.value } : {}),
       ...(manages.value && askUngranted.value ? { ask_ungranted: true } : {}),
       ...identityRequest.value
-    }, chosenIdentity.value?.bunker)
+    }, chosenIdentity.value?.bunker, owned.value)
     copied.value = false
   } catch (failure) {
     const refusal = bunkerRefusal(failure)
@@ -242,7 +246,7 @@ function done() {
     />
     <div class="grid grid-cols-1 gap-4 md:grid-cols-2">
       <UFormField
-        v-if="manages"
+        v-if="manages && !owned"
         label="For"
         help="The member this token is issued to. Their role, identity grants and approvals apply, and the log names them. The app does not sign as them."
       >
@@ -327,7 +331,7 @@ function done() {
       <UFormField
         v-if="manages && chosenKinds.length"
         label="Needs approval"
-        help="An administrator or a lead of this department approves each of these on the Approvals page before the bunker signs it."
+        :help="owned ? 'You approve each of these on the Approvals page before the bunker signs it as your key. Nobody else sees them.' : 'An administrator or a lead of this department approves each of these on the Approvals page before the bunker signs it.'"
         data-testid="issue-token-approval"
       >
         <div class="space-y-1.5">
