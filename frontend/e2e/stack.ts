@@ -1,13 +1,20 @@
 // Starts and stops the compose stack in compose.e2e.yaml, and waits for the bunker to answer
 // through the frontend proxy. Shared by global-setup.ts, global-teardown.ts and the
 // `test:e2e:stack` script, which leaves the stack running for manual or Playwright MCP use.
+//
+// Each checkout's runs are kept apart from every other checkout's by the run id (#176, run-id.ts):
+// the compose project, the image tags and the key storage all carry it, so two worktrees can run
+// the suite at once without stopping, rebuilding or reading each other's stack. Their ports still
+// have to differ: set E2E_PORT, E2E_RELAY_PORT and E2E_INDEXER_PORT for the second.
 import { execFileSync, spawnSync } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
 import { chmodSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 // With the extension: stack-cli.ts runs this file directly under Node.
+import { projectName, runId } from './run-id.ts'
 import { cookieJarPost, signInAs } from './sign-in.ts'
 
 const here = dirname(fileURLToPath(import.meta.url))
@@ -41,10 +48,13 @@ export function composeCommand(): string[] {
   )
 }
 
-/** Runs `<compose> -f compose.e2e.yaml <args>`, inheriting this process's environment. */
+/**
+ * Runs `<compose> -p bancwr-e2e-<run id> -f compose.e2e.yaml <args>`, inheriting this process's
+ * environment. The project is this checkout's own (#176), so `down` never stops another's.
+ */
 export function compose(args: string[], options: { capture?: boolean } = {}): string {
   const [bin, ...prefix] = composeCommand() as [string, ...string[]]
-  const output = execFileSync(bin, [...prefix, '-f', COMPOSE_FILE, ...args], {
+  const output = execFileSync(bin, [...prefix, '-p', projectName(), '-f', COMPOSE_FILE, ...args], {
     env: process.env,
     stdio: options.capture ? ['ignore', 'pipe', 'pipe'] : 'inherit',
     encoding: 'utf8'
@@ -54,11 +64,12 @@ export function compose(args: string[], options: { capture?: boolean } = {}): st
 
 /**
  * The run's throwaway key storage (#94): a data directory and a root credential, at a path fixed by
- * the port so `test:e2e:stack:down` finds them from another process. Sets E2E_DATA_DIR,
- * E2E_ROOT_KEY_FILE and E2E_SESSIONS_DIR (#100), which compose.e2e.yaml needs even to stop the stack.
+ * the run id (#176) and the port, so `test:e2e:stack:down` finds them from another process and
+ * another checkout's run never does. Sets E2E_DATA_DIR, E2E_ROOT_KEY_FILE and E2E_SESSIONS_DIR
+ * (#100), which compose.e2e.yaml needs even to stop the stack.
  */
 export function keyStorage() {
-  const dir = join(tmpdir(), `bancwr-e2e-${process.env.E2E_PORT || DEFAULT_PORT}`)
+  const dir = join(tmpdir(), `bancwr-e2e-${runId()}-${process.env.E2E_PORT || DEFAULT_PORT}`)
   const paths = {
     dir,
     data: join(dir, 'data'),
@@ -98,7 +109,32 @@ function prepareKeyStorage(): void {
 }
 
 /**
- * Brings the stack up. E2E_BUILD=0 reuses images already tagged bancwr-*:e2e, as CI does.
+ * Fails at once when a port this run needs is taken (#176): by another checkout's run, which would
+ * otherwise be joined or broken, or by a stack left from an earlier run. `variable` is the one to set.
+ */
+export async function ensurePortFree(port: number, variable: string, host = '0.0.0.0'): Promise<void> {
+  await new Promise<void>((resolve, reject) => {
+    const server = createServer()
+    server.once('error', (error: NodeJS.ErrnoException) => {
+      reject(error.code === 'EADDRINUSE' ? portTaken(port, variable) : error)
+    })
+    server.listen(port, host, () => server.close(() => resolve()))
+  })
+}
+
+/** The error for a port in use: which variable moves this run off it, and what may hold it. */
+export function portTaken(port: number, variable: string): Error {
+  return new Error(
+    `Port ${port} is in use. Another e2e run (from another checkout) or a stack left from an earlier `
+    + `run may hold it. Set ${variable} to a free port to run beside it, or stop the other stack: `
+    + '`pnpm test:e2e:stack:down` in its checkout, or `docker compose -p bancwr-e2e down` for one '
+    + 'started before #176.'
+  )
+}
+
+/**
+ * Brings the stack up. E2E_BUILD=0 reuses images already tagged bancwr-*:e2e-<run id>, as CI does
+ * with E2E_RUN_ID=ci.
  * BUNKER_NSEC reaches only `bunker import-key`, through the environment; the running bunker never
  * sees it, and would stay locked if it did (#94).
  */

@@ -5,11 +5,13 @@
 # The key is encrypted at rest, as in a deployment (#94). stack.ts creates a throwaway root
 # credential and data directory, runs `bunker import-key` once with BUNKER_NSEC passed through the
 # environment only (`run -e BUNKER_NSEC`), and then starts the stack without it.
-name: bancwr-e2e
+#
+# No `name:` here: stack.ts names the project `bancwr-e2e-<run id>` with `-p`, and the images below
+# carry the same run id (#176), so each checkout's run has its own project and images.
 
 services:
   bunker:
-    image: bancwr-backend:e2e
+    image: bancwr-backend:e2e-${E2E_RUN_ID:?stack.ts sets E2E_RUN_ID}
     build: ../../backend
     environment:
       - BANCWR_ROOT_KEY_FILE=/run/secrets/bancwr_root_key
@@ -49,7 +51,7 @@ services:
   # several-bunkers.spec.ts registers anyone else on it, so every other spec's members see one
   # bunker, as before.
   bunker-root:
-    image: bancwr-backend:e2e
+    image: bancwr-backend:e2e-${E2E_RUN_ID:?stack.ts sets E2E_RUN_ID}
     environment:
       - BANCWR_ROOT_KEY_FILE=/run/secrets/root_root_key
       - BANCWR_PROXY_SECRET_FILE=/run/secrets/root_proxy_secret
@@ -67,7 +69,7 @@ services:
       - root_proxy_secret
 
   frontend:
-    image: bancwr-frontend:e2e
+    image: bancwr-frontend:e2e-${E2E_RUN_ID:?stack.ts sets E2E_RUN_ID}
     build: ..
     environment:
       - BANCWR_VERSION=0.0.0-e2e

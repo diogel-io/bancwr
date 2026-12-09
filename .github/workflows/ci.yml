@@ -180,7 +180,7 @@ jobs:
           file: ./backend/Dockerfile
           platforms: linux/amd64
           load: true
-          tags: bancwr-backend:e2e
+          tags: bancwr-backend:e2e-ci
           cache-from: type=gha,scope=backend-cargo-chef
 
       - name: Load frontend image
@@ -190,7 +190,7 @@ jobs:
           file: ./frontend/Dockerfile
           platforms: linux/amd64
           load: true
-          tags: bancwr-frontend:e2e
+          tags: bancwr-frontend:e2e-ci
           cache-from: type=gha,scope=frontend
 
       # Version from the packageManager field in frontend/package.json.
@@ -229,11 +229,13 @@ jobs:
         run: pnpm exec playwright install-deps chromium
 
       # Global setup generates a throwaway bunker key, starts e2e/compose.e2e.yaml from the images
-      # loaded above (E2E_BUILD=0), and tears it down after saving the container logs.
+      # loaded above (E2E_BUILD=0), and tears it down after saving the container logs. The run id
+      # (#176) names the stack's images, so it matches the tags above: bancwr-*:e2e-ci.
       - name: Run end-to-end tests
         run: pnpm test:e2e
         env:
           E2E_BUILD: '0'
+          E2E_RUN_ID: ci
 
       - name: Upload Playwright report
         if: failure()

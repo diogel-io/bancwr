@@ -121,7 +121,9 @@ Each run:
    credential (#94), passing the key through the environment only, and starts the stack on
    <http://localhost:3100>. The data directory and root credential are in a fresh temporary
    directory, removed afterwards, so every run starts empty. The bunker is not published on any
-   host port;
+   host port. The compose project (`bancwr-e2e-<run id>`), the images (`bancwr-backend:e2e-<run id>`
+   and `bancwr-frontend:e2e-<run id>`) and that directory (`$TMPDIR/bancwr-e2e-<run id>-<port>`)
+   are this checkout's own: see [Running two checkouts at once](#running-two-checkouts-at-once);
 3. waits until the administrator can sign in and see the bunker `healthy` through the proxy, which
    proves sign-in, the session, the signed proxy and the bunker's guard;
 4. starts a minimal relay (`e2e/relay.ts`, on `127.0.0.1:7777`) and a NIP-46 test signer
@@ -142,10 +144,12 @@ pnpm exec playwright install chromium
 |----------|---------|-----|
 | `E2E_COMPOSE` | the first of `docker compose`, `podman compose`, `docker-compose` that works | Compose command |
 | `E2E_PORT` | `3100` | Host port for the frontend |
-| `E2E_BUILD` | build | `0` reuses images already tagged `bancwr-backend:e2e` and `bancwr-frontend:e2e`, as CI does |
+| `E2E_RUN_ID` | a hash of the checkout's path | Names this checkout's compose project, images and temporary directory. 1 to 32 lowercase letters, digits, `_` or `-`. CI sets `ci` |
+| `E2E_BUILD` | build | `0` reuses images already tagged `bancwr-backend:e2e-<run id>` and `bancwr-frontend:e2e-<run id>`, as CI does |
 | `E2E_BASE_URL` | unset | Test a stack that is already running instead of starting one. Pass `E2E_ADMIN_NSEC` (an administrator of that stack), and its `BUNKER_NSEC` too, or the public-key check is skipped |
 | `E2E_READY_TIMEOUT` | `120000` | Milliseconds to wait for the stack |
 | `E2E_RELAY_PORT` | `7777` | Port for the in-process relay the NIP-46 spec uses |
+| `E2E_INDEXER_PORT` | `7778` | Port for the in-process indexer relay |
 
 A failed test keeps its trace. Open the HTML report with `pnpm exec playwright show-report`, or
 a single trace with `pnpm exec playwright show-trace test-results/<test>/trace.zip`.
@@ -154,6 +158,35 @@ a single trace with `pnpm exec playwright show-trace test-results/<test>/trace.z
 In CI, the `e2e` job in `.github/workflows/ci.yml` runs the suite on pull requests and pushes to
 `master`. It is not a required check yet. When it fails, the report, traces and container logs
 are uploaded as the `playwright-report` artifact.
+
+### Running two checkouts at once
+
+Each checkout's runs are kept apart from every other checkout's by a run id (#176): `E2E_RUN_ID`,
+or by default the first 8 hex characters of a hash of the checkout's path, so the same checkout
+always gets the same one. It names the compose project, the image tags and the temporary key
+storage, so one checkout's run never stops, rebuilds or reads another's stack. Each run prints its
+id in the "e2e stack ready" line.
+
+The ports are not namespaced. The second checkout's run needs its own:
+
+```bash
+E2E_PORT=3200 E2E_RELAY_PORT=7787 E2E_INDEXER_PORT=7788 pnpm test:e2e
+```
+
+A run whose port is taken fails before it starts anything, naming the variable to set.
+
+Each checkout keeps its own pair of images, so its next build reuses them. List them, and remove a
+checkout's pair once you are done with it:
+
+```bash
+docker image ls 'bancwr-*'
+docker image rm bancwr-backend:e2e-<run id> bancwr-frontend:e2e-<run id>
+```
+
+Runs from before #176 used one project, `bancwr-e2e`, and images tagged `bancwr-*:e2e`, which
+nothing uses now. If such a stack is still running it holds port 3100: stop it with
+`docker compose -p bancwr-e2e down`, and remove the old images with
+`docker image rm bancwr-backend:e2e bancwr-frontend:e2e`.
 
 ### Driving the app with Playwright MCP
 
@@ -171,6 +204,9 @@ Start the stack on its own, and point the agent at <http://localhost:3100>:
 pnpm test:e2e:stack        # start, with fresh keys and an empty database
 pnpm test:e2e:stack:down   # stop and remove it
 ```
+
+Both find this checkout's stack by its run id, so `test:e2e:stack:down` stops only the stack this
+checkout started.
 
 Sign-in is required. The stack seeds a throwaway administrator and prints its nsec, for test use
 only. To sign in with your own extension instead, pass your npub, and it is registered as an

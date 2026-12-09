@@ -152,7 +152,7 @@ anonymousTest('a profile and relay list held only by an indexer are found (#62)'
 test('a key with no profile anywhere is told where was searched, and must confirm creating one', async ({ page }) => {
   await page.goto('/profile')
   await expect(page.getByTestId('profile-not-found')).toBeVisible()
-  await expect(page.getByTestId('searched-relays')).toContainText('127.0.0.1:7778')
+  await expect(page.getByTestId('searched-relays')).toContainText(new URL(indexer).host)
   await page.getByLabel('Name', { exact: true }).fill('new')
   const create = page.getByTestId('profile-save')
   await expect(create).toHaveText('Create profile')
