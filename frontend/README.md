@@ -185,7 +185,7 @@ docker image rm bancwr-backend:e2e-<run id> bancwr-frontend:e2e-<run id>
 
 Runs from before #176 used one project, `bancwr-e2e`, and images tagged `bancwr-*:e2e`, which
 nothing uses now. If such a stack is still running it holds port 3100: stop it with
-`docker compose -p bancwr-e2e down`, delete its key storage, `$TMPDIR/bancwr-e2e-3100`, and
+`docker compose -p bancwr-e2e down --volumes --remove-orphans`, delete its key storage, `$TMPDIR/bancwr-e2e-3100`, and
 remove the old images with `docker image rm bancwr-backend:e2e bancwr-frontend:e2e`.
 
 ### Driving the app with Playwright MCP

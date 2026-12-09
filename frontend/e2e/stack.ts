@@ -127,7 +127,7 @@ export function portTaken(port: number, variable: string): Error {
   return new Error(
     `Port ${port} is in use. Another e2e run (from another checkout) or a stack left from an earlier `
     + `run may hold it. Set ${variable} to a free port to run beside it, or stop the other stack: `
-    + '`pnpm test:e2e:stack:down` in its checkout, or `docker compose -p bancwr-e2e down` for one '
+    + '`pnpm test:e2e:stack:down` in its checkout, or `docker compose -p bancwr-e2e down --volumes --remove-orphans` for one '
     + 'started before #176.'
   )
 }
