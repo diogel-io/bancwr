@@ -13,3 +13,11 @@
 # republishes them. Review 2026-12-18: remove both lines once a fresh build no longer reports them.
 CVE-2026-107494
 CVE-2026-124709
+
+# libc6 2.41-12+deb13u5 in both distroless debian13 bases: glibc passes OUTPUT_CHARSET unsanitised
+# to AT_SECURE (setuid/setgid) programs, a local privilege escalation (GLIBC-SA-2026-0033), fixed in
+# 2.41-12+deb13u6 (DSA-6693-1), which the distroless images had not picked up on 2026-12-09. It
+# needs a setuid program to run: neither image has one, nor a shell, and both run as UID 65532, so
+# there is nothing to escalate through. The floating :nonroot tags pick up the fix when Google
+# republishes them. Review 2026-12-23: remove this line once a fresh build no longer reports it.
+CVE-2026-136270
