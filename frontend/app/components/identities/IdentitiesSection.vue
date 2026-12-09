@@ -252,8 +252,9 @@ async function retire(identity: OnBunker<BunkerIdentity>) {
               class="mt-1 text-xs text-muted break-words"
               data-testid="identity-owner"
             >
-              Only its owner, {{ ownerOf(identity) }}, uses it. Nobody else can issue tokens on it,
-              sign as it or remove it.
+              Only its owner, {{ ownerOf(identity) }}, uses it. Nobody else in the console can issue
+              tokens on it, sign as it or remove it. The host operator can retire it with
+              <code>bunker remove-key --identity</code>.
             </p>
             <div
               v-if="identity.available && !identity.owner && editing !== identity.pubkey"

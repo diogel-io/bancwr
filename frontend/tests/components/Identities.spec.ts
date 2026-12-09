@@ -140,6 +140,7 @@ describe('Identities', () => {
     const row = component.find(`[data-identity="${owned}"]`)
     expect(row.find('[data-testid="identity-owned"]').text()).toBe('A member\'s own key')
     await vi.waitFor(() => expect(row.find('[data-testid="identity-owner"]').text()).toContain('Only its owner, Sam (npub1'))
+    expect(row.find('[data-testid="identity-owner"]').text()).toContain('bunker remove-key --identity')
     expect(row.find('[data-testid="identity-edit-links"]').exists()).toBe(false)
     expect(row.findAll('button')).toHaveLength(0)
   })

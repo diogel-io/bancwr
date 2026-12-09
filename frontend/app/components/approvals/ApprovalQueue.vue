@@ -63,6 +63,17 @@ function heldOn(request: OnBunker<PendingApproval>): string {
   return `${identity} on ${bunkerLabel(request.bunker)}`
 }
 const self = computed(() => auth.state.value.status === 'signed-in' ? auth.state.value.pubkey : '')
+/** Who decides what is listed. Requests on a member's own key are theirs alone (#138), even when they
+ * also administer the bunker or lead a department. */
+const explainer = computed(() => {
+  const decides = isAdministrator.value || isLead.value
+  if (mine.value.length) {
+    return `Nothing below is signed until it is approved. You decide the requests held on your own key; ${decides ? 'an administrator or a lead of its department' : 'an administrator'} decides the rest.`
+  }
+  return decides
+    ? 'Nothing below is signed until an administrator or a lead of its department approves it.'
+    : 'An administrator must approve these before the bunker signs them.'
+})
 
 const { data, error, refresh } = useAllBunkers<PendingApproval>('/approvals', 'approvals')
 const requests = computed(() => data.value ?? [])
@@ -214,7 +225,7 @@ function exact(iso: string): string {
       color="neutral"
       variant="subtle"
       icon="i-lucide-shield-check"
-      :title="isAdministrator || isLead ? 'Nothing below is signed until an administrator or a lead of its department approves it.' : mine.length ? 'Nothing below is signed until it is approved. You decide the requests held on your own key; an administrator decides the rest.' : 'An administrator must approve these before the bunker signs them.'"
+      :title="explainer"
       description="Requests that nobody decides time out, and nothing is signed. The app is told either way."
       data-testid="approvals-explainer"
     />

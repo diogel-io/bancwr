@@ -168,9 +168,10 @@ fn owner_argument(args: &[String]) -> Result<Option<String>, ()> {
 
 /// Whether `--admin-only` is among the command's arguments (#147): the identity belongs to no
 /// department, and only administrators use it, as the company root does. Never read from a label
-/// (`flags`), so `--label --admin-only` is a label, not a mark.
+/// (`flags`), so `--label --admin-only` is a label, not a mark. It takes no value: `--admin-only=…`
+/// is not the flag, so `--admin-only=false` never marks anything.
 fn admin_only_argument(args: &[String]) -> bool {
-    flags(args).iter().any(|(name, _)| *name == "--admin-only")
+    flags(args).iter().any(|(name, value)| *name == "--admin-only" && value.is_none())
 }
 
 /// `bunker import-key --add --label <label>` (#103): encrypts BUNKER_NSEC_FILE (or BUNKER_NSEC)
@@ -691,5 +692,8 @@ mod tests {
         assert!(!admin_only_argument(&args(&["--add", "--label", "--admin-only"])));
         assert!(admin_only_argument(&args(&["--add", "--label", "--label", "--admin-only"])));
         assert!(admin_only_argument(&args(&["--add", "--admin-only", "--label", "Root"])));
+        // The flag takes no value, so a made-up `=value` form is not it.
+        assert!(!admin_only_argument(&args(&["--admin-only=false"])));
+        assert!(!admin_only_argument(&args(&["--add", "--label", "X", "--admin-only=no"])));
     }
 }

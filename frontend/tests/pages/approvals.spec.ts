@@ -247,6 +247,18 @@ describe('Approvals page', () => {
     await vi.waitFor(() => expect(state.decisions).toEqual([{ path: 'approve', body: { event_id: 'e'.repeat(64) } }]))
   })
 
+  it('tells an administrator who keeps their own key that its requests are theirs alone (#138)', async () => {
+    const mine = '6'.repeat(64)
+    state.identities = [
+      { pubkey: 'e'.repeat(64), npub: 'npub1e', label: 'Primary', is_primary: true, available: true },
+      { pubkey: mine, npub: 'npub1mine', label: 'Gary', is_primary: false, available: true, owner: me }
+    ]
+    state.pending = [waiting({ identity_pubkey: mine, member_pubkey: me, member_name: 'Gary' })]
+    const component = await mount('administrator')
+    await vi.waitFor(() => expect(component.find('[data-testid="approvals-explainer"]').text()).toContain('You decide the requests held on your own key'))
+    expect(component.find('[data-testid="approvals-explainer"]').text()).toContain('an administrator or a lead of its department decides the rest')
+  })
+
   it('gives an administrator no buttons on a request held on a member\'s own key (#138)', async () => {
     // The bunker never lists one to them; were it to, the console still offers no decision.
     const theirs = '5'.repeat(64)
