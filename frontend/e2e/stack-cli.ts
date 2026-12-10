@@ -40,7 +40,8 @@ if (command === 'up') {
 
   process.stdout.write(`e2e stack ready at ${baseUrl()} (run ${process.env.E2E_RUN_ID}, bunker ${npubFromNsec(process.env.BUNKER_NSEC)})\n`)
   process.stdout.write(`Throwaway administrator, for test use only: ${adminNsec}\n`)
-  process.stdout.write('Stop it with: pnpm test:e2e:stack:down, from this checkout\n')
+  // The run id and port find this stack again (#176), so the stop command carries both.
+  process.stdout.write(`Stop it with: E2E_RUN_ID=${process.env.E2E_RUN_ID} E2E_PORT=${process.env.E2E_PORT || DEFAULT_PORT} pnpm test:e2e:stack:down, from this checkout\n`)
 } else if (command === 'down') {
   // compose interpolates the whole file, even to stop it; these values are never used.
   for (const name of ['E2E_ADMIN_NPUB', 'E2E_ROOT_ADMIN_NPUB', 'E2E_PROXY_SECRET', 'E2E_SESSION_PASSWORD']) {

@@ -13,8 +13,8 @@ import { addOwnedKey, baseUrl, DEFAULT_PORT, down, ensurePortFree, up, waitForSt
  * key as a `signer` for the role specs (#26, #77, #143).
  *
  * The stack, its images and its key storage are this checkout's own, named by the run id (#176,
- * run-id.ts): E2E_RUN_ID, or a hash of the checkout's path. Two checkouts can run at once if their
- * ports differ; a port already in use fails here, before anything starts, naming the variable to set.
+ * run-id.ts): E2E_RUN_ID, or a hash of the checkout's path. The stack and its key storage carry the
+ * console port too. Two checkouts can run at once if their ports differ; a port already in use fails here, before anything starts, naming the variable to set.
  *
  * The specs read what they need from the environment set here: the workers Playwright starts
  * after global setup inherit it.

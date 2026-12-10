@@ -121,8 +121,8 @@ Each run:
    credential (#94), passing the key through the environment only, and starts the stack on
    <http://localhost:3100>. The data directory and root credential are in a fresh temporary
    directory, removed afterwards, so every run starts empty. The bunker is not published on any
-   host port. The compose project (`bancwr-e2e-<run id>`), the images (`bancwr-backend:e2e-<run id>`
-   and `bancwr-frontend:e2e-<run id>`) and that directory (`$TMPDIR/bancwr-e2e-<run id>-<port>`)
+   host port. The compose project and that directory (both `bancwr-e2e-<run id>-<port>`, the directory
+   under `$TMPDIR`) and the images (`bancwr-backend:e2e-<run id>` and `bancwr-frontend:e2e-<run id>`)
    are this checkout's own: see [Running two checkouts at once](#running-two-checkouts-at-once);
 3. waits until the administrator can sign in and see the bunker `healthy` through the proxy, which
    proves sign-in, the session, the signed proxy and the bunker's guard;
@@ -144,7 +144,7 @@ pnpm exec playwright install chromium
 |----------|---------|-----|
 | `E2E_COMPOSE` | the first of `docker compose`, `podman compose`, `docker-compose` that works | Compose command |
 | `E2E_PORT` | `3100` | Host port for the frontend |
-| `E2E_RUN_ID` | a hash of the checkout's path | Names this checkout's compose project, images and temporary directory. 1 to 32 lowercase letters, digits, `_` or `-`. CI sets `ci` |
+| `E2E_RUN_ID` | a hash of the checkout's path | Names this checkout's images, and with `E2E_PORT` its compose project and temporary directory. 1 to 32 lowercase letters, digits, `_` or `-`. CI sets `ci` |
 | `E2E_BUILD` | build | `0` reuses images already tagged `bancwr-backend:e2e-<run id>` and `bancwr-frontend:e2e-<run id>`, as CI does |
 | `E2E_BASE_URL` | unset | Test a stack that is already running instead of starting one. Pass `E2E_ADMIN_NSEC` (an administrator of that stack), and its `BUNKER_NSEC` too, or the public-key check is skipped |
 | `E2E_READY_TIMEOUT` | `120000` | Milliseconds to wait for the stack |
@@ -174,6 +174,11 @@ E2E_PORT=3200 E2E_RELAY_PORT=7787 E2E_INDEXER_PORT=7788 pnpm test:e2e
 ```
 
 A run whose port is taken fails before it starts anything, naming the variable to set.
+
+The compose project and the temporary directory carry the console port as well, so one checkout
+can also keep a `pnpm test:e2e:stack` running on 3100 while it runs the suite on 3200. Don't run the
+suite twice at once from one checkout, though: each run replaces that checkout's `test-results/`,
+so run the second from another worktree.
 
 Each checkout keeps its own pair of images, so its next build reuses them. List them, and remove a
 checkout's pair once you are done with it:
@@ -205,8 +210,8 @@ pnpm test:e2e:stack        # start, with fresh keys and an empty database
 pnpm test:e2e:stack:down   # stop and remove it
 ```
 
-Both find this checkout's stack by its run id, so `test:e2e:stack:down` stops only the stack this
-checkout started.
+Both find this checkout's stack by its run id and `E2E_PORT`, so `test:e2e:stack:down` stops only
+the stack this checkout started on that port. Pass the same `E2E_PORT` to both.
 
 Sign-in is required. The stack seeds a throwaway administrator and prints its nsec, for test use
 only. To sign in with your own extension instead, pass your npub, and it is registered as an

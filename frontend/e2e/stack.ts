@@ -4,8 +4,9 @@
 //
 // Each checkout's runs are kept apart from every other checkout's by the run id (#176, run-id.ts):
 // the compose project, the image tags and the key storage all carry it, so two worktrees can run
-// the suite at once without stopping, rebuilding or reading each other's stack. Their ports still
-// have to differ: set E2E_PORT, E2E_RELAY_PORT and E2E_INDEXER_PORT for the second.
+// the suite at once without stopping, rebuilding or reading each other's stack. The project and
+// the key storage carry the console port too, so one checkout's stacks on two ports stay apart.
+// Ports still have to differ: set E2E_PORT, E2E_RELAY_PORT and E2E_INDEXER_PORT for the second.
 import { execFileSync, spawnSync } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
 import { chmodSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
@@ -14,13 +15,13 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 // With the extension: stack-cli.ts runs this file directly under Node.
-import { projectName, runId } from './run-id.ts'
+import { DEFAULT_PORT, projectName } from './run-id.ts'
 import { cookieJarPost, signInAs } from './sign-in.ts'
 
 const here = dirname(fileURLToPath(import.meta.url))
 
 export const COMPOSE_FILE = join(here, 'compose.e2e.yaml')
-export const DEFAULT_PORT = '3100'
+export { DEFAULT_PORT }
 
 export function baseUrl(): string {
   return process.env.E2E_BASE_URL || `http://localhost:${process.env.E2E_PORT || DEFAULT_PORT}`
@@ -49,8 +50,9 @@ export function composeCommand(): string[] {
 }
 
 /**
- * Runs `<compose> -p bancwr-e2e-<run id> -f compose.e2e.yaml <args>`, inheriting this process's
- * environment. The project is this checkout's own (#176), so `down` never stops another's.
+ * Runs `<compose> -p bancwr-e2e-<run id>-<port> -f compose.e2e.yaml <args>`, inheriting this
+ * process's environment. The project is this checkout's own, on this port (#176), so `down` never
+ * stops another's.
  */
 export function compose(args: string[], options: { capture?: boolean } = {}): string {
   const [bin, ...prefix] = composeCommand() as [string, ...string[]]
@@ -63,13 +65,13 @@ export function compose(args: string[], options: { capture?: boolean } = {}): st
 }
 
 /**
- * The run's throwaway key storage (#94): a data directory and a root credential, at a path fixed by
- * the run id (#176) and the port, so `test:e2e:stack:down` finds them from another process and
- * another checkout's run never does. Sets E2E_DATA_DIR, E2E_ROOT_KEY_FILE and E2E_SESSIONS_DIR
+ * The run's throwaway key storage (#94): a data directory and a root credential, at
+ * `$TMPDIR/<project name>`, fixed by the run id (#176) and the port, so `test:e2e:stack:down` finds
+ * them from another process and another checkout's run never does. Sets E2E_DATA_DIR, E2E_ROOT_KEY_FILE and E2E_SESSIONS_DIR
  * (#100), which compose.e2e.yaml needs even to stop the stack.
  */
 export function keyStorage() {
-  const dir = join(tmpdir(), `bancwr-e2e-${runId()}-${process.env.E2E_PORT || DEFAULT_PORT}`)
+  const dir = join(tmpdir(), projectName())
   const paths = {
     dir,
     data: join(dir, 'data'),
@@ -111,9 +113,30 @@ function prepareKeyStorage(): void {
 /**
  * Fails at once when a port this run needs is taken (#176): by another checkout's run, which would
  * otherwise be joined or broken, or by a stack left from an earlier run. `variable` is the one to set.
+ *
+ * Without `host` it probes `::`, which on a dual-stack host is taken by a listener on any IPv4 or
+ * IPv6 address, `[::1]` included; where IPv6 is off it probes `0.0.0.0`. The probe is released before
+ * the stack starts, so two runs started in the same moment can both pass it; the second then fails
+ * when compose publishes the port, or when its relay binds.
  */
-export async function ensurePortFree(port: number, variable: string, host = '0.0.0.0'): Promise<void> {
-  await new Promise<void>((resolve, reject) => {
+export async function ensurePortFree(port: number, variable: string, host?: string): Promise<void> {
+  if (host) {
+    return probe(port, variable, host)
+  }
+
+  try {
+    await probe(port, variable, '::')
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code
+    if (code !== 'EAFNOSUPPORT' && code !== 'EADDRNOTAVAIL') {
+      throw error
+    }
+    await probe(port, variable, '0.0.0.0')
+  }
+}
+
+function probe(port: number, variable: string, host: string): Promise<void> {
+  return new Promise<void>((resolve, reject) => {
     const server = createServer()
     server.once('error', (error: NodeJS.ErrnoException) => {
       reject(error.code === 'EADDRINUSE' ? portTaken(port, variable) : error)
@@ -122,14 +145,19 @@ export async function ensurePortFree(port: number, variable: string, host = '0.0
   })
 }
 
-/** The error for a port in use: which variable moves this run off it, and what may hold it. */
+/**
+ * The error for a port in use: which variable moves this run off it, and what may hold it. The
+ * console's port is held by a compose stack; the relay ports by another run's Playwright process.
+ */
 export function portTaken(port: number, variable: string): Error {
-  return new Error(
-    `Port ${port} is in use. Another e2e run (from another checkout) or a stack left from an earlier `
-    + `run may hold it. Set ${variable} to a free port to run beside it, or stop the other stack: `
-    + '`pnpm test:e2e:stack:down` in its checkout, or `docker compose -p bancwr-e2e down --volumes --remove-orphans` for one '
-    + 'started before #176.'
-  )
+  const holder = variable === 'E2E_PORT'
+    ? 'Another e2e stack (from another checkout) or one left from an earlier run may hold it. '
+      + `Set ${variable} to a free port to run beside it, or stop the other stack: `
+      + '`pnpm test:e2e:stack:down` in its checkout, or '
+      + '`docker compose -p bancwr-e2e down --volumes --remove-orphans` for one started before #176.'
+    : 'Another e2e run\'s Playwright process (from another checkout) may hold it. '
+      + `Set ${variable} to a free port to run beside it, or wait for that run to finish.`
+  return new Error(`Port ${port} is in use. ${holder}`)
 }
 
 /**
@@ -189,6 +217,8 @@ export async function addOwnedKey(nsec: string, ownerNpub: string, adminNsec: st
 
 /** Saves the containers' logs beside the test results, then removes the stack and its volumes. */
 export function down(): void {
+  // Before `logs`: compose.e2e.yaml needs the key storage's paths even to read the logs.
+  keyStorage()
   try {
     const logs = compose(['logs', '--no-color'], { capture: true })
     const dir = join(here, '..', 'test-results')
@@ -198,7 +228,6 @@ export function down(): void {
     console.error('Could not save the e2e stack logs:', error)
   }
 
-  keyStorage()
   compose(['down', '--volumes', '--remove-orphans'])
   rmSync(keyStorage().dir, { recursive: true, force: true })
 }

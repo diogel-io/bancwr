@@ -1,6 +1,7 @@
 // The e2e run's id (#176): what keeps two checkouts' runs on one machine apart. It names the
-// compose project (`bancwr-e2e-<id>`), the images (`bancwr-backend:e2e-<id>`,
-// `bancwr-frontend:e2e-<id>`) and the throwaway key storage (`$TMPDIR/bancwr-e2e-<id>-<port>`).
+// images (`bancwr-backend:e2e-<id>`, `bancwr-frontend:e2e-<id>`), and with the console port it names
+// the compose project and the throwaway key storage (`bancwr-e2e-<id>-<port>`), so one checkout's
+// stacks on two ports (a `test:e2e:stack` and a test run, say) stay apart too.
 // It imports only Node built-ins, so the unit tests can load it.
 import { createHash } from 'node:crypto'
 import { realpathSync } from 'node:fs'
@@ -13,6 +14,9 @@ const checkout = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..')
 /** Lowercase letters, digits, `_` and `-`, starting with a letter or digit: valid as both a
  * compose project name and an image tag. */
 const VALID = /^[a-z0-9][a-z0-9_-]{0,31}$/
+
+/** The console's host port when `E2E_PORT` is unset. */
+export const DEFAULT_PORT = '3100'
 
 /** The first 8 hex characters of the SHA-256 of a checkout's real path. */
 export function idForPath(path: string): string {
@@ -32,7 +36,8 @@ export function idForPath(path: string): string {
  * workers inherit.
  */
 export function runId(env: NodeJS.ProcessEnv = process.env, path = checkout): string {
-  const id = env.E2E_RUN_ID ?? idForPath(path)
+  // `||`: an exported but empty E2E_RUN_ID means unset.
+  const id = env.E2E_RUN_ID || idForPath(path)
   if (!VALID.test(id)) {
     throw new Error(
       `E2E_RUN_ID must be 1 to 32 lowercase letters, digits, "_" or "-", starting with a letter or digit; got ${JSON.stringify(id)}.`
@@ -42,7 +47,10 @@ export function runId(env: NodeJS.ProcessEnv = process.env, path = checkout): st
   return id
 }
 
-/** The compose project this run's stack is: `bancwr-e2e-<id>`. */
-export function projectName(env: NodeJS.ProcessEnv = process.env): string {
-  return `bancwr-e2e-${runId(env)}`
+/**
+ * The compose project this run's stack is, which also names its key storage directory:
+ * `bancwr-e2e-<id>-<port>`. The port keeps two stacks of one checkout apart.
+ */
+export function projectName(env: NodeJS.ProcessEnv = process.env, path = checkout): string {
+  return `bancwr-e2e-${runId(env, path)}-${env.E2E_PORT || DEFAULT_PORT}`
 }

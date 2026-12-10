@@ -6,8 +6,8 @@
 # credential and data directory, runs `bunker import-key` once with BUNKER_NSEC passed through the
 # environment only (`run -e BUNKER_NSEC`), and then starts the stack without it.
 #
-# No `name:` here: stack.ts names the project `bancwr-e2e-<run id>` with `-p`, and the images below
-# carry the same run id (#176), so each checkout's run has its own project and images.
+# No `name:` here: stack.ts names the project `bancwr-e2e-<run id>-<port>` with `-p`, and the images
+# below carry the same run id (#176), so each checkout's run has its own project and images.
 
 services:
   bunker:
