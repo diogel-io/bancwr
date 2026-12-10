@@ -1,5 +1,58 @@
 # Changelog
 
+## [0.2.0](https://github.com/diogel-io/bancwr/compare/v0.1.1...v0.2.0) (2026-12-10)
+
+
+### Features
+
+* **approvals:** hold requests a connection isn't granted, for approval ([a9020ee](https://github.com/diogel-io/bancwr/commit/a9020ee011e366922cff79a6d14a27b4c5303219))
+* **approvals:** hold requests a connection isn't granted, for approval ([174ea64](https://github.com/diogel-io/bancwr/commit/174ea648170663f73c685d63258b67b0a5dfd64e)), closes [#163](https://github.com/diogel-io/bancwr/issues/163)
+* **approvals:** show held requests as they will be signed ([de7a57c](https://github.com/diogel-io/bancwr/commit/de7a57c1ddfecfd5161568120cffbf6c35a2323c))
+* **approvals:** show held requests as they will be signed ([4ce9f11](https://github.com/diogel-io/bancwr/commit/4ce9f1115bedbca2449f92b20313681a8c11f73d)), closes [#156](https://github.com/diogel-io/bancwr/issues/156)
+* **bunker:** check each member's own sign-in before trusting the console ([de1a98e](https://github.com/diogel-io/bancwr/commit/de1a98ebb8f4b7010e5a46bdffc4b47c9a63a36a))
+* **connections:** connect apps from their nostrconnect:// codes ([0125164](https://github.com/diogel-io/bancwr/commit/0125164d9dbbe464394ee8c3d23a1533273c9234))
+* **connections:** connect apps from their nostrconnect:// codes ([d5bef46](https://github.com/diogel-io/bancwr/commit/d5bef46938583265ebd61a75cd6a10de1da4159f)), closes [#148](https://github.com/diogel-io/bancwr/issues/148)
+* **connections:** offer 1-hour and 8-hour connection lifetimes ([4dc3be9](https://github.com/diogel-io/bancwr/commit/4dc3be9280f8a1847b4688825d1f93b8556097b4))
+* **connections:** offer 1-hour and 8-hour connection lifetimes ([fb50674](https://github.com/diogel-io/bancwr/commit/fb5067435afb9f5ae0d7b6754f77b18439c0f5dc)), closes [#149](https://github.com/diogel-io/bancwr/issues/149)
+* **console:** a Departments page, and leads across the console ([c8706eb](https://github.com/diogel-io/bancwr/commit/c8706eba49d5afc866e5bb8e3e774075ab902088)), closes [#147](https://github.com/diogel-io/bancwr/issues/147)
+* **console:** ask before refusing, and approve once or always ([de514eb](https://github.com/diogel-io/bancwr/commit/de514ebac42c241fcacc1a3a5df3b98183ceff56)), closes [#163](https://github.com/diogel-io/bancwr/issues/163)
+* **departments:** departments with leads who manage them ([9dc72f7](https://github.com/diogel-io/bancwr/commit/9dc72f7467c8cecff6ee142298f5a31ed5092d92))
+* **departments:** leads who manage their department's identity ([a614839](https://github.com/diogel-io/bancwr/commit/a61483992096c79e371254b06b46b1f987883144)), closes [#147](https://github.com/diogel-io/bancwr/issues/147)
+* **identities:** create and retire identities from the console ([25c4b20](https://github.com/diogel-io/bancwr/commit/25c4b20443c2e1d20b6a136b41e2418c9f012067))
+* **identities:** create and retire identities from the console ([66255f3](https://github.com/diogel-io/bancwr/commit/66255f3d8ed92c3fed140f6c7c41dc39601ad52b)), closes [#146](https://github.com/diogel-io/bancwr/issues/146)
+* **identities:** edit each identity's profile, follows and relays ([16d038f](https://github.com/diogel-io/bancwr/commit/16d038f7dfb043f79ed1ec2c7ed29938599e4ec9))
+* **identities:** edit each identity's profile, follows and relays ([6b1cd9d](https://github.com/diogel-io/bancwr/commit/6b1cd9da85fd447283f17d0ce3ba1d44977e9887)), closes [#150](https://github.com/diogel-io/bancwr/issues/150)
+* **identities:** let a member keep their own key in the bunker ([569fc0f](https://github.com/diogel-io/bancwr/commit/569fc0f302a1c1cb26a67e3c96aecbb22004ea7a))
+* **identities:** let a member keep their own key in the bunker ([51e2975](https://github.com/diogel-io/bancwr/commit/51e2975ba1e0ba8e3edb1f5e4c84433876297353))
+* one console managing several bunkers ([bf3eabb](https://github.com/diogel-io/bancwr/commit/bf3eabbeda6944b54edfb3fa39b773b63eef1087))
+* one console managing several bunkers ([7936adf](https://github.com/diogel-io/bancwr/commit/7936adfd68a97ab504c99f2bf779233319bbb16f))
+* one console managing several bunkers, with member proof ([4bd37be](https://github.com/diogel-io/bancwr/commit/4bd37bec5d83a80a0cf51d7a7731239ef8534b2f))
+* **relay:** check relay delivery and answer requests sent during a restart once ([e4a6340](https://github.com/diogel-io/bancwr/commit/e4a6340ce0e4f9c396b78d96df7f56faf6a22103))
+* **relay:** check relay delivery and answer requests sent during a restart once ([261e3e1](https://github.com/diogel-io/bancwr/commit/261e3e10e89eb90cb91acf35df8ffad4c96bd752)), closes [#157](https://github.com/diogel-io/bancwr/issues/157)
+
+
+### Bug Fixes
+
+* **approvals:** hold a resent request for approval only once ([6653502](https://github.com/diogel-io/bancwr/commit/66535027c71705b30d4b203e881eb7fb8a0e003e))
+* **approvals:** hold a resent request for approval only once ([2ecfeb6](https://github.com/diogel-io/bancwr/commit/2ecfeb6cb713da63806fbf06111889174c3cd5ec)), closes [#155](https://github.com/diogel-io/bancwr/issues/155)
+* **approvals:** keep a request's id reserved while it is decided ([0fb39e9](https://github.com/diogel-io/bancwr/commit/0fb39e92b1f533c2d393fc0db5ab8ffdacd7b941))
+* **approvals:** restore a request taken for a decision past a resend ([279b897](https://github.com/diogel-io/bancwr/commit/279b897236853a06a1a7c3295c30587682001111))
+* **bancwr:** address the departments review and the SSR lead check ([#147](https://github.com/diogel-io/bancwr/issues/147)) ([ad2ec18](https://github.com/diogel-io/bancwr/commit/ad2ec1889a5bea0ff69666a51e8e9cdfe1fadcda))
+* **bancwr:** decide registrations and renames in their transactions ([#147](https://github.com/diogel-io/bancwr/issues/147)) ([5dcffa0](https://github.com/diogel-io/bancwr/commit/5dcffa0f67edf0964f62f71f5672c6dca00e8006))
+* **departments:** keep grants deciding after the last lead steps down ([be8dc65](https://github.com/diogel-io/bancwr/commit/be8dc65af02e70fa4fa321d6ba47c08b4d5eb9d3)), closes [#147](https://github.com/diogel-io/bancwr/issues/147)
+* **e2e:** keep one checkout's stacks apart and tighten the port check ([5b0b19e](https://github.com/diogel-io/bancwr/commit/5b0b19e94578f154c5595b06c47f3e3de3b2a443)), closes [#176](https://github.com/diogel-io/bancwr/issues/176)
+* **e2e:** stop a pre-[#176](https://github.com/diogel-io/bancwr/issues/176) stack with its volumes and orphans ([6ae1cec](https://github.com/diogel-io/bancwr/commit/6ae1cec074bc9265cc34c834238624d4a03c28ec))
+* **identities:** address review of the identity editing pages ([02a7253](https://github.com/diogel-io/bancwr/commit/02a7253010f199916853ea7b532b862bed9d9029)), closes [#150](https://github.com/diogel-io/bancwr/issues/150)
+* **identities:** address review on a member's own key ([de7bb6a](https://github.com/diogel-io/bancwr/commit/de7bb6acb4ba24eb6921b379a4d82e0cdf896958))
+* **identities:** give each identity's editing pages a route of their own ([84f730e](https://github.com/diogel-io/bancwr/commit/84f730ebcb6a1b7603b20a217d2b233d5992a0ae))
+* **identities:** give each identity's editing pages a route of their own ([ece0f4d](https://github.com/diogel-io/bancwr/commit/ece0f4df75354cc865e9a680ee16a42382030b81))
+* **identities:** keep a member's own key out of everyone else's hands ([603408a](https://github.com/diogel-io/bancwr/commit/603408afd1d0929fb917c7876ab6e0ecb78aa10b))
+* **identities:** read --admin-only only as a bare flag, and say who decides ([e6bcb6c](https://github.com/diogel-io/bancwr/commit/e6bcb6c726d218509d7dc810ea414f045e40a71f)), closes [#138](https://github.com/diogel-io/bancwr/issues/138)
+* **identities:** read --label with its value before --owner ([6771614](https://github.com/diogel-io/bancwr/commit/6771614ddd2d63117d1a80b9d394067cc68afc12))
+* **identities:** refuse out-of-range created_at without overflowing ([6a74028](https://github.com/diogel-io/bancwr/commit/6a7402840c6f2c19dbde0341e40a6311174b84b0))
+* **identities:** refuse out-of-range created_at without overflowing ([c0c6de8](https://github.com/diogel-io/bancwr/commit/c0c6de83750c67a2405f500acf9c6f0e4685269a)), closes [#161](https://github.com/diogel-io/bancwr/issues/161)
+* **relay:** address the review of the delivery checks and replay guard ([d429b54](https://github.com/diogel-io/bancwr/commit/d429b5470db2be41c913f83ee09b151618b1635f)), closes [#157](https://github.com/diogel-io/bancwr/issues/157)
+
 ## [0.1.1](https://github.com/diogel-io/bancwr/compare/v0.1.0...v0.1.1) (2026-11-25)
 
 
