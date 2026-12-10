@@ -53,12 +53,13 @@ describe('the e2e port check (#176)', () => {
     await expect(ensurePortFree(port, 'E2E_INDEXER_PORT', '127.0.0.1')).rejects.toThrow('Set E2E_INDEXER_PORT')
   })
 
-  it('says how to stop a stack for the console port, and a Playwright run for a relay port', () => {
+  it('says how to stop a stack for the console port, and what may hold a relay port', () => {
     expect(portTaken(3100, 'E2E_PORT').message).toContain('pnpm test:e2e:stack:down')
     expect(portTaken(3100, 'E2E_PORT').message).toContain('docker compose -p bancwr-e2e down')
 
     const relay = portTaken(7777, 'E2E_RELAY_PORT').message
     expect(relay).toContain('Playwright process')
+    expect(relay).toContain('pnpm test:e2e:stack')
     expect(relay).toContain('Set E2E_RELAY_PORT to a free port')
     expect(relay).not.toContain('docker compose')
   })
