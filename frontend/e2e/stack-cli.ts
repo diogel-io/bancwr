@@ -8,11 +8,15 @@
 import { randomBytes } from 'node:crypto'
 import { generateNsec, npubFromNsec } from './keys.ts'
 import { cookieJarPost, signInAs } from './sign-in.ts'
-import { baseUrl, down, up, waitForStack } from './stack.ts'
+import { runId } from './run-id.ts'
+import { baseUrl, DEFAULT_PORT, down, ensurePortFree, up, waitForStack } from './stack.ts'
 
 const command = process.argv[2]
 
 if (command === 'up') {
+  // This checkout's stack (#176): fail now if its port is taken, rather than halfway through.
+  runId()
+  await ensurePortFree(Number(process.env.E2E_PORT || DEFAULT_PORT), 'E2E_PORT')
   process.env.BUNKER_NSEC = generateNsec()
   const adminNsec = generateNsec()
   process.env.E2E_ADMIN_NPUB = npubFromNsec(adminNsec)
@@ -34,9 +38,10 @@ if (command === 'up') {
     process.stdout.write(`Registered E2E_ADMIN_PUBKEY as an administrator: HTTP ${added.status}\n`)
   }
 
-  process.stdout.write(`e2e stack ready at ${baseUrl()} (bunker ${npubFromNsec(process.env.BUNKER_NSEC)})\n`)
+  process.stdout.write(`e2e stack ready at ${baseUrl()} (run ${process.env.E2E_RUN_ID}, bunker ${npubFromNsec(process.env.BUNKER_NSEC)})\n`)
   process.stdout.write(`Throwaway administrator, for test use only: ${adminNsec}\n`)
-  process.stdout.write('Stop it with: pnpm test:e2e:stack:down\n')
+  // The run id and port find this stack again (#176), so the stop command carries both.
+  process.stdout.write(`Stop it with: E2E_RUN_ID=${process.env.E2E_RUN_ID} E2E_PORT=${process.env.E2E_PORT || DEFAULT_PORT} pnpm test:e2e:stack:down, from this checkout\n`)
 } else if (command === 'down') {
   // compose interpolates the whole file, even to stop it; these values are never used.
   for (const name of ['E2E_ADMIN_NPUB', 'E2E_ROOT_ADMIN_NPUB', 'E2E_PROXY_SECRET', 'E2E_SESSION_PASSWORD']) {

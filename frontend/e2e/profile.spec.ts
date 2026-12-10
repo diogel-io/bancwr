@@ -152,7 +152,11 @@ anonymousTest('a profile and relay list held only by an indexer are found (#62)'
 test('a key with no profile anywhere is told where was searched, and must confirm creating one', async ({ page }) => {
   await page.goto('/profile')
   await expect(page.getByTestId('profile-not-found')).toBeVisible()
-  await expect(page.getByTestId('searched-relays')).toContainText('127.0.0.1:7778')
+  // One whole badge for the indexer, answered or not: a substring match would also pass on a relay
+  // whose host merely contains it (127.0.0.1:1777 in 127.0.0.1:17770).
+  const indexerHost = new URL(indexer).host.replace(/[.]/gu, '\\.')
+  const indexerBadge = new RegExp(`^\\s*${indexerHost}(\\s*·\\s*no answer)?\\s*$`, 'u')
+  await expect(page.getByTestId('searched-relays').getByRole('listitem').filter({ hasText: indexerBadge })).toHaveCount(1)
   await page.getByLabel('Name', { exact: true }).fill('new')
   const create = page.getByTestId('profile-save')
   await expect(create).toHaveText('Create profile')

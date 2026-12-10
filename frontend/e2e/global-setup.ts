@@ -3,7 +3,8 @@ import { generateNsec, npubFromNsec } from './keys'
 import { startRelay } from './relay'
 import { startRemoteSigner } from './remote-signer'
 import { cookieJarPost, signInAs } from './sign-in'
-import { addOwnedKey, baseUrl, down, up, waitForStack } from './stack'
+import { runId } from './run-id'
+import { addOwnedKey, baseUrl, DEFAULT_PORT, down, ensurePortFree, up, waitForStack } from './stack'
 
 /**
  * Starts the e2e stack with throwaway keys and secrets (unless E2E_BASE_URL points at one already
@@ -11,8 +12,13 @@ import { addOwnedKey, baseUrl, down, up, waitForStack } from './stack'
  * signer for the sign-in specs and registers that signer's key as a `signer`, and registers one more
  * key as a `signer` for the role specs (#26, #77, #143).
  *
+ * The stack, its images and its key storage are this checkout's own, named by the run id (#176,
+ * run-id.ts): E2E_RUN_ID, or a hash of the checkout's path. The stack and its key storage carry the
+ * console port too. Two checkouts can run at once if their ports differ; a port already in use fails here, before anything starts, naming the variable to set.
+ *
  * The specs read what they need from the environment set here: the workers Playwright starts
  * after global setup inherit it.
+ *   E2E_RUN_ID       this run's id
  *   E2E_BUNKER_NPUB  the bunker's npub
  *   E2E_ADMIN_NSEC   the seeded administrator, which the signed-in fixture signs in as
  *   E2E_NIP46_URI    a bunker:// string for the remote signer, whose key is a registered `signer`
@@ -27,6 +33,7 @@ export default async function globalSetup() {
   if (process.env.E2E_BASE_URL) {
     // An external stack: its administrator key must be passed in.
     if (!process.env.E2E_ADMIN_NSEC) throw new Error('With E2E_BASE_URL, set E2E_ADMIN_NSEC to an administrator of that stack.')
+    await ensureRelayPortsFree()
     await startRelays()
     await waitForStack(process.env.E2E_ADMIN_NSEC)
     process.env.E2E_BUNKER_NPUB ??= process.env.BUNKER_NSEC ? npubFromNsec(process.env.BUNKER_NSEC) : ''
@@ -47,6 +54,9 @@ export default async function globalSetup() {
   process.env.E2E_ROOT_ADMIN_NPUB = npubFromNsec(process.env.E2E_ROOT_ADMIN_NSEC)
   process.env.E2E_PROXY_SECRET = randomBytes(32).toString('hex')
   process.env.E2E_SESSION_PASSWORD = randomBytes(32).toString('hex')
+  runId()
+  await ensurePortFree(Number(process.env.E2E_PORT || DEFAULT_PORT), 'E2E_PORT')
+  await ensureRelayPortsFree()
   process.env.E2E_STACK_STARTED = '1'
 
   // Before the stack: the bunker's NIP-46 relay is this one (#31), and the bunker reports healthy
@@ -65,11 +75,17 @@ export default async function globalSetup() {
     throw error
   }
 
-  process.stdout.write(`e2e stack ready at ${baseUrl()} (bunker ${process.env.E2E_BUNKER_NPUB})\n`)
+  process.stdout.write(`e2e stack ready at ${baseUrl()} (run ${process.env.E2E_RUN_ID}, bunker ${process.env.E2E_BUNKER_NPUB})\n`)
 }
 
 /** The relay and remote signer, held here for global-teardown.ts, which runs in this process. */
 const handles = globalThis as { e2eRelays?: { stopRelay: () => Promise<void>, stopIndexer: () => Promise<void> }, e2eNip46?: { stopSigner: () => void } }
+
+/** The in-process relays' ports, checked before either starts, so a clash leaves nothing running. */
+async function ensureRelayPortsFree() {
+  await ensurePortFree(Number(process.env.E2E_RELAY_PORT || 7777), 'E2E_RELAY_PORT')
+  await ensurePortFree(Number(process.env.E2E_INDEXER_PORT || 7778), 'E2E_INDEXER_PORT', '127.0.0.1')
+}
 
 /**
  * The in-process relays: the profile relay, which is also the bunker's NIP-46 relay (#31) and so
