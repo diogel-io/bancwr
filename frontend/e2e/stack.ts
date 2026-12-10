@@ -1,6 +1,6 @@
-// Starts and stops the compose stack in compose.e2e.yaml, and waits for the bunker to answer
-// through the frontend proxy. Shared by global-setup.ts, global-teardown.ts and the
-// `test:e2e:stack` script, which leaves the stack running for manual or Playwright MCP use.
+// Starts and stops the compose stack in compose.e2e.yaml and its in-process relays, and waits for
+// the bunker to answer through the frontend proxy. Shared by global-setup.ts, global-teardown.ts
+// and the `test:e2e:stack` script, which keeps the stack running for manual or Playwright MCP use.
 //
 // Each checkout's runs are kept apart from every other checkout's by the run id (#176, run-id.ts):
 // the compose project, the image tags and the key storage all carry it, so two worktrees can run
@@ -15,6 +15,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 // With the extension: stack-cli.ts runs this file directly under Node.
+import { startRelay } from './relay.ts'
 import { DEFAULT_PORT, projectName } from './run-id.ts'
 import { cookieJarPost, signInAs } from './sign-in.ts'
 
@@ -145,9 +146,44 @@ function probe(port: number, variable: string, host: string): Promise<void> {
   })
 }
 
+/** The in-process relays' ports: the bunker's NIP-46 and profile relay (#31), and the indexer (#62). */
+export function relayPorts(): { relay: number, indexer: number } {
+  return { relay: Number(process.env.E2E_RELAY_PORT || 7777), indexer: Number(process.env.E2E_INDEXER_PORT || 7778) }
+}
+
+/** The in-process relays' ports, checked before either starts, so a clash leaves nothing running. */
+export async function ensureRelayPortsFree(): Promise<void> {
+  const { relay, indexer } = relayPorts()
+  await ensurePortFree(relay, 'E2E_RELAY_PORT')
+  await ensurePortFree(indexer, 'E2E_INDEXER_PORT', '127.0.0.1')
+}
+
+/**
+ * Starts the in-process relays and returns what stops them: the profile relay, which is also the
+ * bunker's NIP-46 relay (#31) and so listens on every interface for the bunker container to reach,
+ * and the indexer (#62). The bunker reports healthy only once it is connected to the first, so they
+ * start before the stack and stop after it (#180).
+ */
+export async function startRelays(): Promise<() => Promise<void>> {
+  const { relay, indexer } = relayPorts()
+  const stopRelay = await startRelay(relay, '0.0.0.0')
+  let stopIndexer: () => Promise<void>
+  try {
+    stopIndexer = await startRelay(indexer)
+  } catch (error) {
+    await stopRelay()
+    throw error
+  }
+  return async () => {
+    await stopRelay()
+    await stopIndexer()
+  }
+}
+
 /**
  * The error for a port in use: which variable moves this run off it, and what may hold it. The
- * console's port is held by a compose stack; the relay ports by another run's Playwright process.
+ * console's port is held by a compose stack; the relay ports by another run's Playwright process
+ * or a `test:e2e:stack` (#180).
  */
 export function portTaken(port: number, variable: string): Error {
   const holder = variable === 'E2E_PORT'
@@ -155,8 +191,8 @@ export function portTaken(port: number, variable: string): Error {
       + `Set ${variable} to a free port to run beside it, or stop the other stack: `
       + '`pnpm test:e2e:stack:down` in its checkout, or '
       + '`docker compose -p bancwr-e2e down --volumes --remove-orphans` for one started before #176.'
-    : 'Another e2e run\'s Playwright process (from another checkout) may hold it. '
-      + `Set ${variable} to a free port to run beside it, or wait for that run to finish.`
+    : 'Another e2e run\'s Playwright process, or a running `pnpm test:e2e:stack`, may hold it. '
+      + `Set ${variable} to a free port to run beside it, or wait for that run to finish or stop the stack.`
   return new Error(`Port ${port} is in use. ${holder}`)
 }
 

@@ -176,7 +176,9 @@ E2E_PORT=3200 E2E_RELAY_PORT=7787 E2E_INDEXER_PORT=7788 pnpm test:e2e
 A run whose port is taken fails before it starts anything, naming the variable to set.
 
 The compose project and the temporary directory carry the console port as well, so one checkout
-can also keep a `pnpm test:e2e:stack` running on 3100 while it runs the suite on 3200. Don't run the
+can also keep a `pnpm test:e2e:stack` running on 3100 while it runs the suite beside it. That stack
+holds the relay ports too, so the suite needs all three:
+`E2E_PORT=3200 E2E_RELAY_PORT=7787 E2E_INDEXER_PORT=7788 pnpm test:e2e`. Don't run the
 suite twice at once from one checkout, though: each run replaces that checkout's `test-results/`,
 so run the second from another worktree.
 
@@ -206,8 +208,20 @@ npx @playwright/mcp@0.0.83 install-browser chromium
 Start the stack on its own, and point the agent at <http://localhost:3100>:
 
 ```bash
-pnpm test:e2e:stack        # start, with fresh keys and an empty database
-pnpm test:e2e:stack:down   # stop and remove it
+pnpm test:e2e:stack        # start, with fresh keys and an empty database; Ctrl-C stops and removes it
+```
+
+The command stays in the foreground, so keep it in a terminal of its own, or run it in the
+background. It holds the two in-process relays the stack needs, as a test run does: the bunker's
+NIP-46 relay, which the console's profile pages also use, on `E2E_RELAY_PORT` (7777), and the
+indexer on `E2E_INDEXER_PORT` (7778). So NIP-46 and the profile pages work as they do in the suite.
+There is no remote signer, so signing in with a `bunker://` string is not set up.
+
+Ctrl-C (or `SIGTERM`) stops the relays and removes the stack, saving its logs to
+`test-results/compose.log`. If the command is killed instead, remove the stack it leaves behind:
+
+```bash
+pnpm test:e2e:stack:down   # remove a stack left behind
 ```
 
 Both find this checkout's stack by its run id and `E2E_PORT`, so `test:e2e:stack:down` stops only

@@ -1,10 +1,9 @@
 import { randomBytes } from 'node:crypto'
 import { generateNsec, npubFromNsec } from './keys'
-import { startRelay } from './relay'
 import { startRemoteSigner } from './remote-signer'
 import { cookieJarPost, signInAs } from './sign-in'
 import { runId } from './run-id'
-import { addOwnedKey, baseUrl, DEFAULT_PORT, down, ensurePortFree, up, waitForStack } from './stack'
+import { addOwnedKey, baseUrl, DEFAULT_PORT, down, ensurePortFree, ensureRelayPortsFree, relayPorts, startRelays, up, waitForStack } from './stack'
 
 /**
  * Starts the e2e stack with throwaway keys and secrets (unless E2E_BASE_URL points at one already
@@ -34,7 +33,7 @@ export default async function globalSetup() {
     // An external stack: its administrator key must be passed in.
     if (!process.env.E2E_ADMIN_NSEC) throw new Error('With E2E_BASE_URL, set E2E_ADMIN_NSEC to an administrator of that stack.')
     await ensureRelayPortsFree()
-    await startRelays()
+    await startRelaysForRun()
     await waitForStack(process.env.E2E_ADMIN_NSEC)
     process.env.E2E_BUNKER_NPUB ??= process.env.BUNKER_NSEC ? npubFromNsec(process.env.BUNKER_NSEC) : ''
     await startNip46()
@@ -61,7 +60,7 @@ export default async function globalSetup() {
 
   // Before the stack: the bunker's NIP-46 relay is this one (#31), and the bunker reports healthy
   // only once it is connected, which waitForStack waits for.
-  await startRelays()
+  await startRelaysForRun()
   up()
   try {
     await waitForStack(process.env.E2E_ADMIN_NSEC)
@@ -78,27 +77,16 @@ export default async function globalSetup() {
   process.stdout.write(`e2e stack ready at ${baseUrl()} (run ${process.env.E2E_RUN_ID}, bunker ${process.env.E2E_BUNKER_NPUB})\n`)
 }
 
-/** The relay and remote signer, held here for global-teardown.ts, which runs in this process. */
-const handles = globalThis as { e2eRelays?: { stopRelay: () => Promise<void>, stopIndexer: () => Promise<void> }, e2eNip46?: { stopSigner: () => void } }
+/** The relays and remote signer, held here for global-teardown.ts, which runs in this process. */
+const handles = globalThis as { e2eStopRelays?: () => Promise<void>, e2eNip46?: { stopSigner: () => void } }
 
-/** The in-process relays' ports, checked before either starts, so a clash leaves nothing running. */
-async function ensureRelayPortsFree() {
-  await ensurePortFree(Number(process.env.E2E_RELAY_PORT || 7777), 'E2E_RELAY_PORT')
-  await ensurePortFree(Number(process.env.E2E_INDEXER_PORT || 7778), 'E2E_INDEXER_PORT', '127.0.0.1')
-}
-
-/**
- * The in-process relays: the profile relay, which is also the bunker's NIP-46 relay (#31) and so
- * listens on every interface for the bunker container to reach, and the indexer (#62).
- */
-async function startRelays() {
-  const stopRelay = await startRelay(Number(process.env.E2E_RELAY_PORT || 7777), '0.0.0.0')
-  const stopIndexer = await startRelay(Number(process.env.E2E_INDEXER_PORT || 7778))
-  handles.e2eRelays = { stopRelay, stopIndexer }
+/** The in-process relays (stack.ts), held for teardown. */
+async function startRelaysForRun() {
+  handles.e2eStopRelays = await startRelays()
 }
 
 async function startNip46() {
-  const relay = `ws://127.0.0.1:${process.env.E2E_RELAY_PORT || 7777}`
+  const relay = `ws://127.0.0.1:${relayPorts().relay}`
   const signerNsec = generateNsec()
   const signer = startRemoteSigner(signerNsec, relay)
   handles.e2eNip46 = { stopSigner: signer.stop }
@@ -150,8 +138,7 @@ async function registerOwnedKey() {
 
 export async function stopNip46() {
   handles.e2eNip46?.stopSigner()
-  await handles.e2eRelays?.stopRelay()
-  await handles.e2eRelays?.stopIndexer()
+  await handles.e2eStopRelays?.()
   handles.e2eNip46 = undefined
-  handles.e2eRelays = undefined
+  handles.e2eStopRelays = undefined
 }

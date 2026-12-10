@@ -6,6 +6,29 @@ import { WebSocketServer, type WebSocket } from 'ws'
 type Filter = { ids?: string[], kinds?: number[], authors?: string[], '#p'?: string[], since?: number, limit?: number }
 type Event = { id: string, pubkey: string, kind: number, created_at: number, tags: string[][] }
 
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value)
+
+function isEvent(value: unknown): value is Event {
+  return isRecord(value)
+    && typeof value.id === 'string'
+    && typeof value.pubkey === 'string'
+    && typeof value.kind === 'number'
+    && typeof value.created_at === 'number'
+    && Array.isArray(value.tags) && value.tags.every(Array.isArray)
+}
+
+function isFilter(value: unknown): value is Filter {
+  if (!isRecord(value)) return false
+  for (const field of ['ids', 'kinds', 'authors', '#p']) {
+    if (value[field] !== undefined && !Array.isArray(value[field])) return false
+  }
+  for (const field of ['since', 'limit']) {
+    if (value[field] !== undefined && typeof value[field] !== 'number') return false
+  }
+  return true
+}
+
 function matches(event: Event, filter: Filter): boolean {
   if (filter.ids && !filter.ids.includes(event.id)) return false
   if (filter.kinds && !filter.kinds.includes(event.kind)) return false
@@ -28,15 +51,19 @@ export function startRelay(port: number, host = '127.0.0.1'): Promise<() => Prom
     subscriptions.set(socket, new Map())
     socket.on('close', () => subscriptions.delete(socket))
     socket.on('message', (data) => {
-      let message: unknown[]
+      // Anything can connect (the CLI's relay listens on every interface), so a frame that is not
+      // well formed is dropped: a throw here would end the process that holds the stack (#180).
+      let message: unknown
       try {
         message = JSON.parse(String(data))
       } catch {
         return
       }
-      const [type, ...rest] = message
+      if (!Array.isArray(message)) return
+      const [type, ...rest] = message as unknown[]
       if (type === 'EVENT') {
-        const event = rest[0] as Event
+        const event = rest[0]
+        if (!isEvent(event)) return
         events.push(event)
         socket.send(JSON.stringify(['OK', event.id, true, '']))
         for (const [client, subs] of subscriptions) {
@@ -45,7 +72,8 @@ export function startRelay(port: number, host = '127.0.0.1'): Promise<() => Prom
           }
         }
       } else if (type === 'REQ') {
-        const [id, ...filters] = rest as [string, ...Filter[]]
+        const [id, ...filters] = rest
+        if (typeof id !== 'string' || !filters.every(isFilter)) return
         subscriptions.get(socket)!.set(id, filters)
         for (const filter of filters) {
           const found = events.filter(e => matches(e, filter))
@@ -53,7 +81,7 @@ export function startRelay(port: number, host = '127.0.0.1'): Promise<() => Prom
         }
         socket.send(JSON.stringify(['EOSE', id]))
       } else if (type === 'CLOSE') {
-        subscriptions.get(socket)!.delete(rest[0] as string)
+        if (typeof rest[0] === 'string') subscriptions.get(socket)!.delete(rest[0])
       }
     })
   })
