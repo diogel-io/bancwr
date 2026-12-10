@@ -484,8 +484,9 @@ fn the_operator_removes_a_members_own_key_with_no_console_actor() {
     assert!(retired.detail.as_deref().unwrap_or_default().ends_with(";owned=true"));
 }
 
-/// `bunker remove-key` with `args` and only the database's path, run from `dir` so no stray `.env`
-/// is read.
+/// `bunker remove-key` with `args`, the environment cleared but for the database's path, run from
+/// `dir`. A `.env` above `dir` may still be loaded, but it never overrides `DATABASE_PATH`, the
+/// only variable the command reads.
 fn remove_key(dir: &std::path::Path, db_path: &std::path::Path, args: &[&str]) -> std::process::Output {
     std::process::Command::new(env!("CARGO_BIN_EXE_bunker"))
         .arg("remove-key")
@@ -585,8 +586,9 @@ fn remove_key_refuses_anything_but_a_members_own_key_and_changes_nothing() {
         assert!(output.stdout.is_empty(), "{}: {}", case, String::from_utf8_lossy(&output.stdout));
         assert_eq!(snapshot(&db_path, &members), before, "{} changed nothing", case);
     }
-    let retirements = before.audit.iter().filter(|e| e.action == action::IDENTITY_RETIRED).count();
-    assert_eq!(retirements, 1, "only the retirement seeded");
+    let after = snapshot(&db_path, &members);
+    let retirements = after.audit.iter().filter(|e| e.action == action::IDENTITY_RETIRED).count();
+    assert_eq!(retirements, 1, "only the retirement seeded, none by remove-key");
 }
 
 #[test]
