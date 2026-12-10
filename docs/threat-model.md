@@ -2,7 +2,7 @@
 
 Status: current
 
-Baseline: `diogel-io/bancwr` `master` at `b44bcaf`
+Baseline: `diogel-io/bancwr` `v0.2.0` (`145e539`)
 
 This document covers what Bancwr protects, where its trust boundaries are, what an attacker at
 each boundary can do, what stops them, and what does not yet. To report a vulnerability, see
@@ -36,8 +36,8 @@ Out of scope: running several frontend instances, hosted Bancwr, and the operato
 and host hardening beyond what Bancwr requires of them. An independent review is a separate task
 (diogel-io/workspace#175).
 
-Method: every row was written by reading the code named on `master` at the baseline commit, and
-the READMEs. Nothing here was penetration-tested.
+Method: every row was written by reading the code named at the baseline, and the READMEs. Nothing
+here was penetration-tested.
 
 ## 1. Assets
 
