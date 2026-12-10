@@ -16,7 +16,7 @@ use bunker::approvals::Scheme;
 use bunker::approvals_api::ApprovalResponse;
 use bunker::audit::action;
 use bunker::connections_api::{ConnectionResponse, IssueTokenResponse, TokenResponse};
-use bunker::db::{AddIdentityRefusal, Database, NewIdentity, RetireOutcome};
+use bunker::db::{AddIdentityRefusal, ClientMetadata, Database, NewIdentity, RetireOutcome, TokenOptions};
 use bunker::identities_api::IdentityResponse;
 use bunker::nip46::{Nip46Outcome, Nip46Request};
 use bunker::registry::{DepartmentRole, Role};
@@ -484,11 +484,12 @@ fn the_operator_removes_a_members_own_key_with_no_console_actor() {
     assert!(retired.detail.as_deref().unwrap_or_default().ends_with(";owned=true"));
 }
 
-/// `bunker remove-key --identity` with only the database's path, run from `dir` so no stray `.env`
+/// `bunker remove-key` with `args` and only the database's path, run from `dir` so no stray `.env`
 /// is read.
-fn remove_key(dir: &std::path::Path, db_path: &std::path::Path, identity: &str) -> std::process::Output {
+fn remove_key(dir: &std::path::Path, db_path: &std::path::Path, args: &[&str]) -> std::process::Output {
     std::process::Command::new(env!("CARGO_BIN_EXE_bunker"))
-        .args(["remove-key", "--identity", identity])
+        .arg("remove-key")
+        .args(args)
         .current_dir(dir)
         .env_clear()
         .env("DATABASE_PATH", db_path)
@@ -496,41 +497,138 @@ fn remove_key(dir: &std::path::Path, db_path: &std::path::Path, identity: &str) 
         .unwrap()
 }
 
+/// Gives `member` one unused token and one connected app on `identity`.
+fn seed_usage(db: &Database, member: &str, identity: &str) {
+    let now = chrono::Utc::now();
+    let mut hashes = Vec::new();
+    for _ in 0..2 {
+        let hash = bunker::nip46::hash_secret(&format!("secret-{}", hex(&Keys::generate())));
+        let options = TokenOptions { identity_pubkey: Some(identity.to_string()), ..TokenOptions::default() };
+        db.create_nip46_token_with(&hash, member, member, "x", &["sign_event:1".to_string()], now, now + chrono::Duration::hours(1), options).unwrap();
+        hashes.push(hash);
+    }
+    db.redeem_nip46_token_for(&hashes[0], Some(identity), &hex(&Keys::generate()), None, &ClientMetadata::default(), now).unwrap().unwrap();
+    assert_eq!(db.identity_usage(identity).unwrap(), (1, 1));
+}
+
+/// Everything a refused `remove-key` must leave as it was, for every identity, not only the one
+/// named.
+#[derive(Debug, PartialEq)]
+struct Snapshot {
+    identities: Vec<bunker::db::Identity>,
+    key_files: Vec<(String, String)>,
+    usage: Vec<(String, (usize, usize))>,
+    grants: Vec<bool>,
+    audit: Vec<bunker::audit::ExportRow>,
+}
+
+fn snapshot(db_path: &std::path::Path, members: &[(&str, &str)]) -> Snapshot {
+    let db = Database::new(db_path.to_str().unwrap()).unwrap();
+    let identities = db.list_identities().unwrap();
+    let usage = identities.iter().map(|i| (i.pubkey.clone(), db.identity_usage(&i.pubkey).unwrap())).collect();
+    Snapshot {
+        key_files: db.stored_identities().unwrap().into_iter().map(|i| (i.pubkey, i.key_file)).collect(),
+        usage,
+        grants: members.iter().map(|(member, identity)| db.may_use_identity(member, Some(identity)).unwrap()).collect(),
+        audit: db.audit_events().unwrap(),
+        identities,
+    }
+}
+
 #[test]
-fn remove_key_refuses_the_bunkers_own_identities_and_removes_a_members_own_key() {
+fn remove_key_refuses_anything_but_a_members_own_key_and_changes_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let db_path = dir.path().join("bancwr.db");
+    let now = chrono::Utc::now();
+    let owner = hex(&Keys::generate());
+    let signer = hex(&Keys::generate());
+    let primary = Keys::generate();
+    let brand = hex(&Keys::generate());
+    let retired = hex(&Keys::generate());
+    let personal = hex(&Keys::generate());
+    {
+        let db = Database::new(db_path.to_str().unwrap()).unwrap();
+        db.ensure_primary_identity(&hex(&primary), now).unwrap();
+        db.add_team_member("Gary", &owner, Role::Signer).unwrap();
+        db.add_team_member("Sam", &signer, Role::Signer).unwrap();
+        db.add_identity(&brand, "Brand", "brand.enc", now).unwrap().unwrap();
+        assert!(db.grant_identity(Some(&brand), &signer, None, now).unwrap());
+        seed_usage(&db, &signer, &brand);
+        db.add_identity_with(&retired, "Gary's old key", "old.enc", None, NewIdentity { owner: Some(&owner), ..Default::default() }, now).unwrap().unwrap();
+        assert!(matches!(db.retire_identity(&retired, None, now).unwrap(), RetireOutcome::Retired { .. }));
+        // A live member's own key, so a loosened check that retires the wrong key shows up.
+        db.add_identity_with(&personal, "Gary's key", "personal.enc", None, NewIdentity { owner: Some(&owner), ..Default::default() }, now).unwrap().unwrap();
+        seed_usage(&db, &owner, &personal);
+    }
+    let members = [(signer.as_str(), brand.as_str()), (owner.as_str(), personal.as_str())];
+    let before = snapshot(&db_path, &members);
+    assert_eq!(before.identities.len(), 4);
+    assert_eq!(before.grants, vec![true, true]);
+
+    let primary_npub = primary.public_key().to_bech32().unwrap();
+    let unknown = hex(&Keys::generate());
+    let cases: [(&str, Vec<&str>, &str); 8] = [
+        ("the primary, by npub", vec!["--identity", &primary_npub], "not a member's own key"),
+        ("a brand identity, by hex", vec!["--identity", &brand], "not a member's own key"),
+        ("a retired key", vec!["--identity", &retired], "was removed already"),
+        ("an unknown key", vec!["--identity", &unknown], "no identity has that key"),
+        ("no --identity", vec![], "name it with --identity"),
+        ("--identity without a value", vec!["--identity"], "name it with --identity"),
+        ("an npub that is not a key", vec!["--identity", "npub1notakey"], "name it with --identity"),
+        ("hex that is not a key", vec!["--identity", "zz"], "name it with --identity"),
+    ];
+    for (case, args, message) in cases {
+        let output = remove_key(dir.path(), &db_path, &args);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(1), "{}: {}", case, stderr);
+        assert!(stderr.contains(message), "{}: {}", case, stderr);
+        assert!(output.stdout.is_empty(), "{}: {}", case, String::from_utf8_lossy(&output.stdout));
+        assert_eq!(snapshot(&db_path, &members), before, "{} changed nothing", case);
+    }
+    let retirements = before.audit.iter().filter(|e| e.action == action::IDENTITY_RETIRED).count();
+    assert_eq!(retirements, 1, "only the retirement seeded");
+}
+
+#[test]
+fn remove_key_removes_a_members_own_key_and_revokes_its_apps() {
     let dir = tempfile::tempdir().unwrap();
     let db_path = dir.path().join("bancwr.db");
     let now = chrono::Utc::now();
     let owner = hex(&Keys::generate());
     let signer = hex(&Keys::generate());
     let brand = hex(&Keys::generate());
-    let personal = hex(&Keys::generate());
+    let personal = Keys::generate();
     {
         let db = Database::new(db_path.to_str().unwrap()).unwrap();
         db.add_team_member("Gary", &owner, Role::Signer).unwrap();
         db.add_team_member("Sam", &signer, Role::Signer).unwrap();
         db.add_identity(&brand, "Brand", "brand.enc", now).unwrap().unwrap();
         assert!(db.grant_identity(Some(&brand), &signer, None, now).unwrap());
-        db.add_identity_with(&personal, "Gary's key", "personal.enc", None, NewIdentity { owner: Some(&owner), ..Default::default() }, now).unwrap().unwrap();
+        seed_usage(&db, &signer, &brand);
+        db.add_identity_with(&hex(&personal), "Gary's key", "personal.enc", None, NewIdentity { owner: Some(&owner), ..Default::default() }, now).unwrap().unwrap();
+        seed_usage(&db, &owner, &hex(&personal));
     }
 
-    // The bunker's own identity is refused, and left as it was: not retired, its key kept, its
-    // member still able to use it.
-    let refused = remove_key(dir.path(), &db_path, &brand);
-    assert_eq!(refused.status.code(), Some(1));
-    assert!(String::from_utf8_lossy(&refused.stderr).contains("not a member's own key"), "{}", String::from_utf8_lossy(&refused.stderr));
+    let removed = remove_key(dir.path(), &db_path, &["--identity", &personal.public_key().to_bech32().unwrap()]);
+    assert_eq!(removed.status.code(), Some(0), "{}", String::from_utf8_lossy(&removed.stderr));
+    assert!(String::from_utf8_lossy(&removed.stdout).contains("Revoked 1 connected apps and 1 unused connection tokens."), "{}", String::from_utf8_lossy(&removed.stdout));
+
     let db = Database::new(db_path.to_str().unwrap()).unwrap();
+    let key = hex(&personal);
+    assert!(db.find_identity(&key).unwrap().unwrap().retired_at.is_some());
+    assert!(db.stored_identities().unwrap().iter().all(|i| i.pubkey != key), "its key is destroyed");
+    assert_eq!(db.identity_usage(&key).unwrap(), (0, 0));
+    assert!(!db.may_use_identity(&owner, Some(&key)).unwrap());
+    let events = db.audit_events().unwrap();
+    let retired: Vec<_> = events.iter().filter(|e| e.action == action::IDENTITY_RETIRED).collect();
+    assert_eq!(retired.len(), 1);
+    assert!(retired[0].actor_pubkey.is_none(), "no console actor");
+    assert_eq!(retired[0].member_pubkey.as_deref(), Some(owner.as_str()));
+    assert!(retired[0].detail.as_deref().unwrap_or_default().ends_with(";owned=true"));
+
+    // The bunker's own identity is untouched.
     assert!(db.find_identity(&brand).unwrap().unwrap().retired_at.is_none());
     assert!(db.stored_identities().unwrap().iter().any(|i| i.pubkey == brand && i.key_file == "brand.enc"));
+    assert_eq!(db.identity_usage(&brand).unwrap(), (1, 1));
     assert!(db.may_use_identity(&signer, Some(&brand)).unwrap());
-    drop(db);
-
-    // A member's own key is removed.
-    let removed = remove_key(dir.path(), &db_path, &personal);
-    assert_eq!(removed.status.code(), Some(0), "{}", String::from_utf8_lossy(&removed.stderr));
-    let db = Database::new(db_path.to_str().unwrap()).unwrap();
-    assert!(db.find_identity(&personal).unwrap().unwrap().retired_at.is_some());
-    assert!(db.stored_identities().unwrap().iter().all(|i| i.pubkey != personal));
-    assert!(!db.may_use_identity(&owner, Some(&personal)).unwrap());
-    assert!(db.find_identity(&brand).unwrap().unwrap().retired_at.is_none());
 }
