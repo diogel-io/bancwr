@@ -257,8 +257,9 @@ departments in its detail, with the lead or administrator as actor.
 `PATCH /api/bunker/team/:id` with `{"role":"administrator"|"signer"}` changes a member's
 role in place (#99). A role that is not one of the two is 400, an id that is not a UUID is 400, an
 unknown member is 404, and demoting the only administrator is 409. Setting the role a member already
-has is 200 and changes nothing. Both roles sign, so a member keeps their NIP-46 connections and
-unused tokens through a role change (#143). The change is recorded with the administrator who made
+has is 200 and changes nothing. Both roles sign, so a member keeps their own NIP-46 connections and
+unused tokens through a role change (#143); what an administrator issued for other members ends
+when they are made a signer, except in a department they lead (`issuer_lost_access`). The change is recorded with the administrator who made
 it, in one transaction
 (`Database::change_member_role_as`, which the `BANCWR_ADMIN_PUBKEY` bootstrap also uses to promote).
 
@@ -625,7 +626,10 @@ for another also ends when the issuer may no longer manage connections for its i
 lose their lead of its department. One an administrator issued in a department they still lead
 stays. Upgrading applies this once to what is already there (migration 24): a connection or
 unused token whose issuer was removed or lost that role earlier ends at the first start, each
-recorded, and the start-up log says how many. The members they were for connect their apps
+recorded, and the start-up log says how many. The same rule is checked again in the transaction
+that stores a token or a `nostrconnect://` connection for another member, so one is refused
+(403 `forbidden_member`) if its issuer stopped managing the identity after the request was
+checked. The members they were for connect their apps
 again. A request from a connection whose member's stored role
 is not recognised is refused as a removed member's is, and a token issued for one does not connect.
 Connections revoked by a role change before #143 keep their reason, `role_changed`.
@@ -934,7 +938,8 @@ lead" applies only to identities they hold a `lead` grant on, checked on every r
   (`member` by default), adds a member to the department or changes their role; `DELETE` removes
   them, revoking their connections and unused tokens for it. A lead adds `member`s, removes members
   and themselves, and may make themselves a `member`; appointing a lead, or removing or demoting
-  another lead, is an administrator's. Making a lead a member keeps their grant and connections. A
+  another lead, is an administrator's. Making a lead a member keeps their grant and their own
+  connections; what they issued for other members of the department ends. A
   member whose stored role is not recognised is `400 {"error":"member_cannot_sign"}`, and a role
   that is neither, or a body that is not such an object, is `400 {"error":"invalid_role"}`, never
   read as `member`. A lead's authority, and whether the member is another lead, are read in the

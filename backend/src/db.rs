@@ -652,6 +652,49 @@ fn revoke_member_access(conn: &Connection, pubkey: &str, reason: &str, now: Date
     Ok((connections.len(), tokens.len()))
 }
 
+/// A condition: the member `?1` manages connections for the identity in the column or parameter
+/// `identity` (NULL: the primary), as an administrator or as a lead of its department (`may_lead`).
+fn manages_connections_sql(identity: &str) -> String {
+    format!(
+        "(EXISTS(SELECT 1 FROM team_members m WHERE m.pubkey = ?1 AND m.role = 'administrator')
+          OR (EXISTS(SELECT 1 FROM team_members m WHERE m.pubkey = ?1 {})
+              AND EXISTS(SELECT 1 FROM identity_access a WHERE a.member_pubkey = ?1 AND a.identity_pubkey = COALESCE({}, '')
+                         AND a.role = 'lead' AND {})))",
+        MEMBER_CAN_SIGN, identity, GRANT_COUNTS
+    )
+}
+
+/// Whether `text` is a key as the registry stores one: 64 lowercase hex characters.
+fn is_member_key(text: &str) -> bool {
+    text.len() == 64 && text.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+/// Whether `issuer` may, now, issue a connection or token for `for_pubkey` that signs as
+/// `identity` (None: the primary), read in the caller's transaction: for themselves always, as far
+/// as this goes; for someone else only while they manage that identity's connections. The same
+/// rule `revoke_issued_for_others` ends them by, checked in the transaction that stores one, so
+/// none is stored after its issuer stopped managing it. An issuer that is not a key (a bunker run
+/// without enforcement) is not checked, as that rule leaves it alone.
+fn issuer_may_issue(conn: &Connection, issuer: &str, for_pubkey: &str, identity: Option<&str>) -> rusqlite::Result<bool> {
+    if issuer == for_pubkey || !is_member_key(issuer) {
+        return Ok(true);
+    }
+    conn.query_row(&format!("SELECT {}", manages_connections_sql("?2")), params![issuer, identity], |row| row.get(0))
+}
+
+/// `create_nip46_token` stored nothing: the issuer no longer manages connections for the identity
+/// and the token is for someone else.
+#[derive(Debug)]
+pub struct IssuerLostAuthority;
+
+impl std::fmt::Display for IssuerLostAuthority {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "the issuer no longer manages connections for this identity")
+    }
+}
+
+impl std::error::Error for IssuerLostAuthority {}
+
 /// Why a connection or token ends when the member who issued it for someone else may no longer
 /// manage connections for its identity.
 pub const ISSUER_LOST_ACCESS_REASON: &str = "issuer_lost_access";
@@ -666,16 +709,7 @@ pub(crate) fn revoke_issued_for_others(conn: &Connection, issuer: &str, now: Dat
     if issuer.is_empty() {
         return Ok((0, 0));
     }
-    // A condition on the row's identity column: `issuer` (?1) still manages its connections.
-    let still_manages = |identity: &str| {
-        format!(
-            "(EXISTS(SELECT 1 FROM team_members m WHERE m.pubkey = ?1 AND m.role = 'administrator')
-              OR (EXISTS(SELECT 1 FROM team_members m WHERE m.pubkey = ?1 {})
-                  AND EXISTS(SELECT 1 FROM identity_access a WHERE a.member_pubkey = ?1 AND a.identity_pubkey = COALESCE({}, '')
-                             AND a.role = 'lead' AND {})))",
-            MEMBER_CAN_SIGN, identity, GRANT_COUNTS
-        )
-    };
+    let still_manages = manages_connections_sql;
     let connections: Vec<(String, String, String, Option<String>)> = {
         let mut stmt = conn.prepare(&format!(
             "SELECT c.id, c.client_pubkey, c.for_pubkey, c.identity_pubkey FROM nip46_connections c JOIN nip46_tokens t ON t.id = c.token_id
@@ -1316,6 +1350,10 @@ impl Database {
         };
         let mut conn = self.conn.lock().map_err(|e| anyhow::anyhow!("Lock error: {}", e))?;
         let tx = conn.transaction()?;
+        // Checked again here, with the insert: the route checked it before this transaction began.
+        if !issuer_may_issue(&tx, issued_by, for_pubkey, token.identity_pubkey.as_deref())? {
+            return Err(IssuerLostAuthority.into());
+        }
         tx.execute(
             "INSERT INTO nip46_tokens
                 (id, secret_hash, for_pubkey, issued_by, label, perms, created_at, expires_at, connection_lifetime_hours, rate_per_minute, rate_burst,
@@ -2003,6 +2041,8 @@ pub enum NostrConnectRefusal {
     MemberCannotSign,
     /// The member may not sign as the identity (#103).
     NoIdentityAccess,
+    /// Whoever made it for someone else no longer manages connections for the identity.
+    MakerLostAuthority,
 }
 
 impl Database {
@@ -2010,7 +2050,8 @@ impl Database {
     /// transaction: a token row already used, so the connection names a token and who made it as
     /// any other does, and the connection itself with the app's relays. Recorded as
     /// `connection_created` with the maker as actor and `via=nostrconnect`. The member, their
-    /// identity access and the app's key are checked again inside the transaction, so nothing that
+    /// identity access, the maker's authority to connect for them and the app's key are checked
+    /// again inside the transaction, so nothing that
     /// changed since the request was checked slips through.
     pub fn create_nostrconnect_connection(&self, grant: &NostrConnectGrant, now: DateTime<Utc>) -> anyhow::Result<Result<Nip46Connection, NostrConnectRefusal>> {
         let mut conn = self.conn.lock().map_err(|e| anyhow::anyhow!("Lock error: {}", e))?;
@@ -2025,6 +2066,9 @@ impl Database {
         }
         if !may_use_identity(&tx, grant.for_pubkey, identity_pubkey.as_deref())? {
             return Ok(Err(NostrConnectRefusal::NoIdentityAccess));
+        }
+        if !issuer_may_issue(&tx, grant.made_by, grant.for_pubkey, identity_pubkey.as_deref())? {
+            return Ok(Err(NostrConnectRefusal::MakerLostAuthority));
         }
         let connected: bool = tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM nip46_connections WHERE client_pubkey = ?1 AND revoked_at IS NULL)",
