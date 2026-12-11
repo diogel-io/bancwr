@@ -293,6 +293,26 @@ fn used_challenges_are_remembered_past_their_expiry_and_never_past_the_most() {
 }
 
 #[test]
+fn used_events_count_to_the_most_when_their_challenges_are_forgotten_first() {
+    let proof = proof();
+    let keys = Keys::generate();
+    let now = Utc::now().timestamp();
+    // Each sign-in uses a challenge on its last second, so the challenge is forgotten 60 s
+    // later while the signed event is remembered for 180 s.
+    let sign_in_once = |at: i64| {
+        let challenge = proof.issue_challenge(at - CHALLENGE_TTL_SECONDS);
+        let (authorization, body) = sign_in_at(&keys, &[&challenge], at);
+        proof.redeem(&proof.verify(&authorization, &body, at).unwrap(), at)
+    };
+    for _ in 0..MAX_USED_CHALLENGES {
+        sign_in_once(now).unwrap();
+    }
+    let later = now + USED_GRACE_SECONDS + 1;
+    assert!(matches!(sign_in_once(later), Err(RedeemError::TooManySignIns)));
+    sign_in_once(now + 120 + USED_GRACE_SECONDS + 1).unwrap();
+}
+
+#[test]
 fn a_stale_sign_in_is_refused() {
     let proof = proof();
     let keys = Keys::generate();

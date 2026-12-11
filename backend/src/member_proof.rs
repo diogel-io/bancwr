@@ -317,7 +317,7 @@ impl MemberProof {
         if used.challenges.contains_key(challenge) || used.events.contains_key(event) {
             return Err(RedeemError::Used);
         }
-        if used.challenges.len() >= MAX_USED_CHALLENGES {
+        if used.challenges.len() >= MAX_USED_CHALLENGES || used.events.len() >= MAX_USED_CHALLENGES {
             return Err(RedeemError::TooManySignIns);
         }
         let session = self.start_session(&proven.pubkey, now).map_err(RedeemError::Database)?;
