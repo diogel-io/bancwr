@@ -910,16 +910,17 @@ pub const NEW_NIP46_SENDERS_PER_HOUR: i64 = 1000;
 /// The most NIP-46 request ids kept as handled (#157), in all and for one sender. A claim is
 /// refused rather than making room, because forgetting an id inside the window would let that
 /// request be replayed. Only connected apps claim, and the relay client lets one sender claim no
-/// faster than the highest rate limit (`relay::CLAIM_LIMIT`: 600 a minute, #101). Claims are kept
-/// for 65 minutes (`relay::oldest_claim_kept`), so the limit for one sender is above what any app
-/// can claim in that time.
+/// faster than the highest rate limit (`relay::CLAIM_LIMIT`: 600 a minute, #101). A claim is kept
+/// for up to 70 minutes: until its `created_at` is 65 minutes old (`relay::oldest_claim_kept`), and
+/// a request may be dated up to 5 minutes ahead. The limit for one sender is above the 42,100 an
+/// app can claim in that time.
 ///
 /// The limit in all is shared out: once that many are kept, a sender is refused only while it
 /// holds at least an equal share of them, counted over the senders that hold any. An app that has
 /// claimed little is then still answered, however many the busiest hold, and the table can pass
 /// the limit only by what those apps claim.
 pub const MAX_NIP46_HANDLED_EVENTS: i64 = 200_000;
-pub const MAX_NIP46_HANDLED_PER_SENDER: i64 = 40_000;
+pub const MAX_NIP46_HANDLED_PER_SENDER: i64 = 45_000;
 
 /// The most live bunker sessions one member keeps (#151): one per console session they hold, so
 /// more than a member uses at once. Starting another ends their oldest.
