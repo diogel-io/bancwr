@@ -770,12 +770,17 @@ pub struct ClientMetadata {
 /// The most new NIP-46 sender keys recorded in any hour (`Database::record_nip46_sender`).
 pub const NEW_NIP46_SENDERS_PER_HOUR: i64 = 1000;
 
-/// The most NIP-46 request ids kept as handled (#157), in all and for one sender. A claim beyond
-/// either is refused rather than making room, because forgetting an id inside the window would let
-/// that request be replayed. Only connected apps claim, and the limit for one sender keeps a single
-/// app, however busy or compromised, from filling the table for the others. Claims are kept for 65
-/// minutes (`relay::oldest_claim_kept`), and the limit for one sender is above what an app at the
-/// highest rate limit (600 a minute, #101) sends in that time.
+/// The most NIP-46 request ids kept as handled (#157), in all and for one sender. A claim is
+/// refused rather than making room, because forgetting an id inside the window would let that
+/// request be replayed. Only connected apps claim, and the relay client lets one sender claim no
+/// faster than the highest rate limit (`relay::CLAIM_LIMIT`: 600 a minute, #101). Claims are kept
+/// for 65 minutes (`relay::oldest_claim_kept`), so the limit for one sender is above what any app
+/// can claim in that time.
+///
+/// The limit in all is shared out: once that many are kept, a sender is refused only while it
+/// holds at least an equal share of them, counted over the senders that hold any. An app that has
+/// claimed little is then still answered, however many the busiest hold, and the table can pass
+/// the limit only by what those apps claim.
 pub const MAX_NIP46_HANDLED_EVENTS: i64 = 200_000;
 pub const MAX_NIP46_HANDLED_PER_SENDER: i64 = 40_000;
 
@@ -790,9 +795,13 @@ pub enum Claim {
     New,
     /// Already handled, before or after a restart.
     Handled,
-    /// `MAX_NIP46_HANDLED_EVENTS` are kept already, or `MAX_NIP46_HANDLED_PER_SENDER` for this
-    /// sender, even after forgetting those past the window: not handled.
+    /// `MAX_NIP46_HANDLED_PER_SENDER` are kept for this sender already, or
+    /// `MAX_NIP46_HANDLED_EVENTS` in all while this sender holds an equal share of them or more,
+    /// even after forgetting those past the window: not handled.
     Full,
+    /// Not handled before, and the caller's `may_claim` said not to claim it now: not handled, and
+    /// not recorded, so a later copy is tried again.
+    Limited,
 }
 
 /// Why `redeem_nip46_token` refused a connection.
@@ -1573,15 +1582,42 @@ impl Database {
     /// At a limit, the ids created before `expired_before` (Unix seconds), which no window accepts
     /// any more, are forgotten first, and the claim is tried again.
     pub fn claim_nip46_event(&self, event_id: &str, sender: &str, created_at: i64, expired_before: i64, now: DateTime<Utc>) -> anyhow::Result<Claim> {
+        self.claim_nip46_event_if(event_id, sender, created_at, expired_before, now, || true)
+    }
+
+    /// `claim_nip46_event`, asking `may_claim` first when the request was not handled before:
+    /// false gives `Limited` and records nothing. A copy of a handled request never asks, so it
+    /// costs its sender nothing.
+    pub fn claim_nip46_event_if(
+        &self,
+        event_id: &str,
+        sender: &str,
+        created_at: i64,
+        expired_before: i64,
+        now: DateTime<Utc>,
+        may_claim: impl FnOnce() -> bool,
+    ) -> anyhow::Result<Claim> {
         let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("Lock error: {}", e))?;
         let handled: bool = conn.query_row("SELECT EXISTS(SELECT 1 FROM nip46_handled_events WHERE event_id = ?1)", params![event_id], |row| row.get(0))?;
         if handled {
             return Ok(Claim::Handled);
         }
+        if !may_claim() {
+            return Ok(Claim::Limited);
+        }
         let at_a_limit = |conn: &Connection| -> rusqlite::Result<bool> {
-            let kept: i64 = conn.query_row("SELECT COUNT(*) FROM nip46_handled_events", [], |row| row.get(0))?;
             let theirs: i64 = conn.query_row("SELECT COUNT(*) FROM nip46_handled_events WHERE sender = ?1", params![sender], |row| row.get(0))?;
-            Ok(kept >= MAX_NIP46_HANDLED_EVENTS || theirs >= MAX_NIP46_HANDLED_PER_SENDER)
+            if theirs >= MAX_NIP46_HANDLED_PER_SENDER {
+                return Ok(true);
+            }
+            let kept: i64 = conn.query_row("SELECT COUNT(*) FROM nip46_handled_events", [], |row| row.get(0))?;
+            if kept < MAX_NIP46_HANDLED_EVENTS {
+                return Ok(false);
+            }
+            // Full in all: refused only at an equal share or more. A sender that holds none is
+            // never at one.
+            let senders: i64 = conn.query_row("SELECT COUNT(DISTINCT sender) FROM nip46_handled_events", [], |row| row.get(0))?;
+            Ok(theirs > 0 && theirs.saturating_mul(senders) >= kept)
         };
         if at_a_limit(&conn)? {
             conn.execute("DELETE FROM nip46_handled_events WHERE created_at < ?1", params![expired_before])?;

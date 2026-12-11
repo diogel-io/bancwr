@@ -44,6 +44,7 @@ use crate::approvals::Scheme;
 use crate::db::Claim;
 use crate::delivery::{self, DeliveryStatus, DeliveryTracker};
 use crate::nip46::{LaterReply, Nip46Outcome, Nip46Request, Nip46Response};
+use crate::rate_limit::{Decision, RateLimit, RateLimiter};
 use crate::signer::Signer;
 use crate::state::AppState;
 use nostr_sdk::prelude::*;
@@ -73,6 +74,14 @@ const SEEN_EVENTS: usize = 4096;
 pub const MAX_CLOCK_AHEAD_SECS: u64 = 5 * 60;
 /// How long the delivery checker may take to connect to a relay before a round goes on without it.
 const CHECKER_CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// How fast one connected app's requests are claimed as handled (#157): the highest rate limit a
+/// connection can have (#101), so no app within its limit is slowed. A request beyond it is
+/// ignored before it is claimed, so one app can claim no more in the time claims are kept than
+/// `db::MAX_NIP46_HANDLED_PER_SENDER` allows.
+pub const CLAIM_LIMIT: RateLimit = RateLimit { per_minute: *RateLimit::PER_MINUTE.end(), burst: *RateLimit::BURST.end() };
+/// How many senders' claim buckets are held before the idle ones are dropped.
+const CLAIM_BUCKETS_SWEPT_AT: usize = 4_096;
 
 /// The oldest `created_at` (Unix seconds) whose claim must still be kept at `now` (#157): the
 /// largest window any configuration accepts, not the one in force, plus the clock allowance. A
@@ -106,6 +115,8 @@ pub struct RelayHandle {
     routes: Arc<std::sync::RwLock<HashMap<PublicKey, Vec<RelayUrl>>>>,
     /// Recent request ids, oldest first.
     seen: Arc<std::sync::Mutex<(HashSet<EventId>, VecDeque<EventId>)>>,
+    /// How fast each connected sender's requests are claimed (`CLAIM_LIMIT`), keyed by its key.
+    claims: Arc<RateLimiter>,
     /// How far back each subscription starts, and the oldest `created_at` a request may have
     /// (#157), in seconds.
     window_secs: u64,
@@ -133,6 +144,7 @@ impl RelayHandle {
             apps,
             routes: Arc::new(std::sync::RwLock::new(HashMap::new())),
             seen: Arc::new(std::sync::Mutex::new((HashSet::new(), VecDeque::new()))),
+            claims: Arc::new(RateLimiter::new()),
         }
     }
 
@@ -204,6 +216,21 @@ impl RelayHandle {
     /// Whether `client` connected from its own code, so may be heard on apps' relays.
     fn is_routed(&self, client: &PublicKey) -> bool {
         self.routes.read().unwrap_or_else(|poisoned| poisoned.into_inner()).contains_key(client)
+    }
+
+    /// Takes one claim from `sender`'s bucket (`CLAIM_LIMIT`). False when it is empty, and then
+    /// `report` is set at most once a minute per sender.
+    fn may_claim(&self, sender: &str, report: &mut bool) -> bool {
+        if self.claims.len() >= CLAIM_BUCKETS_SWEPT_AT {
+            self.claims.sweep();
+        }
+        match self.claims.check(sender, CLAIM_LIMIT) {
+            Decision::Allowed => true,
+            Decision::Limited { report: first, .. } => {
+                *report = first;
+                false
+            }
+        }
     }
 
     /// Whether `id` was remembered by `remember`.
@@ -621,7 +648,9 @@ impl RelayClient {
         };
         // Handled once, before or after a restart (#157). A connected app's request is claimed
         // before it is handled: one that can't be claimed isn't handled, and isn't remembered, so
-        // a later copy is tried again.
+        // a later copy is tried again. Claims are made no faster than `CLAIM_LIMIT` for one app,
+        // which bounds how many it can hold; this runs before the request is parsed, so it holds
+        // for every method, and for a request the connection's own rate limit will refuse.
         let sender = event.pubkey.to_hex();
         let connected = match self.state.db.active_nip46_connection(&sender) {
             Ok(connection) => connection.is_some(),
@@ -632,8 +661,26 @@ impl RelayClient {
         };
         if connected {
             let now = chrono::Utc::now();
-            match self.state.db.claim_nip46_event(&event.id.to_hex(), &sender, event.created_at.as_u64() as i64, oldest_claim_kept(now.timestamp()), now) {
+            let mut report = false;
+            let claim = self.state.db.claim_nip46_event_if(
+                &event.id.to_hex(),
+                &sender,
+                event.created_at.as_u64() as i64,
+                oldest_claim_kept(now.timestamp()),
+                now,
+                || self.handle.may_claim(&sender, &mut report),
+            );
+            match claim {
                 Ok(Claim::New) => {}
+                Ok(Claim::Limited) => {
+                    if report {
+                        warn!(
+                            "Ignoring NIP-46 requests from {}: it sends more than {} a minute, the most any connection may",
+                            event.pubkey, CLAIM_LIMIT.per_minute
+                        );
+                    }
+                    return Ok(());
+                }
                 Ok(Claim::Handled) => {
                     self.handle.remember(event.id);
                     debug!("Ignoring NIP-46 event {}: it was handled already", event.id);

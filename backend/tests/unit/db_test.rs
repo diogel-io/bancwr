@@ -702,20 +702,54 @@ mod handled_nip46_events {
     }
 
     #[test]
-    fn at_the_overall_limit_a_new_request_is_refused_and_nothing_inside_the_window_is_forgotten() {
+    fn at_the_overall_limit_only_a_sender_with_an_equal_share_or_more_is_refused_and_nothing_is_forgotten() {
         let file = NamedTempFile::new().unwrap();
         let path = file.path().to_str().unwrap();
         let db = Database::new(path).unwrap();
-        // Spread over enough senders that none is at its own limit.
-        let senders = MAX_NIP46_HANDLED_EVENTS / MAX_NIP46_HANDLED_PER_SENDER;
-        for n in 0..senders {
-            fill(path, &format!("{:064x}", n + 100), MAX_NIP46_HANDLED_PER_SENDER - 1, 1_000);
+        // Five busy senders, none at its own limit, and one that has claimed little.
+        let busy = MAX_NIP46_HANDLED_EVENTS / MAX_NIP46_HANDLED_PER_SENDER;
+        let sender = |n: i64| format!("{:064x}", n + 100);
+        for n in 0..busy {
+            fill(path, &sender(n), MAX_NIP46_HANDLED_PER_SENDER - 1, 1_000);
         }
-        fill(path, "cc", MAX_NIP46_HANDLED_EVENTS - senders * (MAX_NIP46_HANDLED_PER_SENDER - 1), 1_000);
+        let quiet = "cc";
+        fill(path, quiet, MAX_NIP46_HANDLED_EVENTS - busy * (MAX_NIP46_HANDLED_PER_SENDER - 1), 1_000);
         assert_eq!(db.nip46_handled_event_count().unwrap(), MAX_NIP46_HANDLED_EVENTS);
 
-        assert_eq!(db.claim_nip46_event(&id(2), SENDER, 1_000, 1_000, Utc::now()).unwrap(), Claim::Full, "every claim is still inside the window");
+        assert_eq!(db.claim_nip46_event(&id(2), &sender(0), 1_000, 1_000, Utc::now()).unwrap(), Claim::Full, "a busy sender holds more than its share");
+        assert_eq!(db.claim_nip46_event(&id(3), quiet, 1_000, 1_000, Utc::now()).unwrap(), Claim::New, "the quiet one is still answered");
+        assert_eq!(db.claim_nip46_event(&id(4), SENDER, 1_000, 1_000, Utc::now()).unwrap(), Claim::New, "and so is one that holds nothing");
+        assert_eq!(db.claim_nip46_event(&id(5), &sender(0), 1_000, 1_000, Utc::now()).unwrap(), Claim::Full, "the busy sender still is not");
+        assert_eq!(db.nip46_handled_event_count().unwrap(), MAX_NIP46_HANDLED_EVENTS + 2, "every claim inside the window is kept");
+    }
+
+    #[test]
+    fn at_the_overall_limit_senders_with_equal_shares_are_all_refused() {
+        let file = NamedTempFile::new().unwrap();
+        let path = file.path().to_str().unwrap();
+        let db = Database::new(path).unwrap();
+        let senders = 8;
+        let sender = |n: i64| format!("{:064x}", n + 100);
+        for n in 0..senders {
+            fill(path, &sender(n), MAX_NIP46_HANDLED_EVENTS / senders, 1_000);
+        }
+        for n in 0..senders {
+            assert_eq!(db.claim_nip46_event(&id(n as u8), &sender(n), 1_000, 1_000, Utc::now()).unwrap(), Claim::Full);
+        }
         assert_eq!(db.nip46_handled_event_count().unwrap(), MAX_NIP46_HANDLED_EVENTS);
+    }
+
+    #[test]
+    fn a_claim_the_caller_declines_is_not_recorded_and_a_handled_request_never_asks() {
+        let file = NamedTempFile::new().unwrap();
+        let db = Database::new(file.path().to_str().unwrap()).unwrap();
+        let now = Utc::now();
+
+        assert_eq!(db.claim_nip46_event_if(&id(1), SENDER, 1_000, 0, now, || false).unwrap(), Claim::Limited);
+        assert_eq!(db.nip46_handled_event_count().unwrap(), 0);
+        assert_eq!(db.claim_nip46_event_if(&id(1), SENDER, 1_000, 0, now, || true).unwrap(), Claim::New, "a later copy is tried again");
+        let handled = db.claim_nip46_event_if(&id(1), SENDER, 1_000, 0, now, || panic!("a handled request costs its sender nothing")).unwrap();
+        assert_eq!(handled, Claim::Handled);
     }
 
     #[test]
