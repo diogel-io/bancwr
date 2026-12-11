@@ -535,11 +535,19 @@ connection isn't recorded: the bunker refuses it whatever it asks, and a repeate
 its token used up. So nobody without a connection can add to the table.
 
 Entries are kept for the largest window any setting allows (60 minutes) plus the 5 minutes, so a
-restart with a larger window still finds them, and pruned hourly. At most 200,000 are kept, and at
-most 40,000 for one app, which is more than an app at the highest rate limit (600 a minute) sends
-in 65 minutes. At either limit, entries no window accepts any more are dropped first; if that
-isn't enough, the request is ignored and logged, rather than forgetting one that could then be
-replayed.
+restart with a larger window still finds them, and pruned hourly.
+
+One app's requests are recorded no faster than the highest rate limit a connection can have (600 a
+minute, with a burst of 100), whatever the method and whatever the connection's own limit. A
+request beyond that is ignored and logged before it is recorded, so a later copy is tried again. A
+copy of a request already handled costs nothing. At most 40,000 entries are kept for one app, which
+is more than that rate allows in 65 minutes.
+
+About 200,000 are kept in all. Once that many are, an app's request is ignored and logged only
+while that app holds an equal share of them or more, counted over the apps that hold any. An app
+that has sent little is still answered, and the table grows past 200,000 only by what such apps
+send. At either limit, entries no window accepts any more are dropped first. An entry inside the
+window is never forgotten, because its request could then be replayed.
 
 ### Connecting an app (#53)
 Turning NIP-46 on connects nothing by itself: an app connects only with a **connection token** an

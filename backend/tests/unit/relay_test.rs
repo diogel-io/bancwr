@@ -255,6 +255,39 @@ mod requests {
     }
 
     #[tokio::test]
+    async fn one_app_claims_no_faster_than_the_highest_rate_limit_and_another_is_unaffected() {
+        let dir = tempfile::tempdir().unwrap();
+        let keys = Keys::generate();
+        let b = bunker(dir.path().join("b.db").to_str().unwrap(), &keys).await;
+        let app = connected_app(&b, &keys).await;
+        let burst = i64::from(bunker::relay::CLAIM_LIMIT.burst);
+        let started = std::time::Instant::now();
+
+        // A copy of a handled request costs nothing, however often a relay sends it.
+        let first = request_event(&app, &keys.public_key(), "ping", vec![], 0);
+        for _ in 0..burst * 2 {
+            let _ = b.client.handle_nip46_request(first.clone(), false, None).await;
+        }
+        // `ping` is not counted by the connection's own rate limit; it is still claimed, up to the
+        // burst and what the bucket refilled meanwhile.
+        let sent = burst * 5;
+        for _ in 0..sent {
+            let _ = b.client.handle_nip46_request(request_event(&app, &keys.public_key(), "ping", vec![], 0), false, None).await;
+        }
+        let refilled = (started.elapsed().as_secs_f64() * f64::from(bunker::relay::CLAIM_LIMIT.per_minute) / 60.0).ceil() as i64;
+        let claimed = b.state.db.nip46_handled_event_count().unwrap();
+        assert!(claimed >= burst, "{}", claimed);
+        assert!(claimed <= burst + refilled, "{} claimed, with {} refilled", claimed, refilled);
+        // Holds unless this machine took most of a minute over the loop.
+        assert!(claimed < sent || refilled >= sent - burst, "{} of {} claimed", claimed, sent);
+
+        let other = connected_app(&b, &keys).await;
+        let _ = b.client.handle_nip46_request(sign_request(&other, &keys.public_key(), 0), false, None).await;
+        assert_eq!(b.state.db.nip46_handled_event_count().unwrap(), claimed + 1);
+        assert_eq!(b.state.db.signature_count().unwrap(), 1, "another app is still answered");
+    }
+
+    #[tokio::test]
     async fn a_request_answered_before_a_restart_is_not_answered_again_after_it() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("b.db").to_str().unwrap().to_string();
