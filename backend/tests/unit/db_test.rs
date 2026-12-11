@@ -706,7 +706,7 @@ mod handled_nip46_events {
         let file = NamedTempFile::new().unwrap();
         let path = file.path().to_str().unwrap();
         let db = Database::new(path).unwrap();
-        // Five busy senders, none at its own limit, and one that has claimed little.
+        // Busy senders, as many as the limits allow, none at its own limit, and one that has claimed little.
         let busy = MAX_NIP46_HANDLED_EVENTS / MAX_NIP46_HANDLED_PER_SENDER;
         let sender = |n: i64| format!("{:064x}", n + 100);
         for n in 0..busy {

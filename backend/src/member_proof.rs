@@ -19,7 +19,7 @@
 //!    ADR's rules 2 to 8: kind, signature, time, `u`, `method`, `payload`), with
 //!    `BANCWR_CONSOLE_URL` + `/api/auth/login` as the `u` it requires, requires a live challenge
 //!    of its own in the body that has started no session (rule 9), refuses its own identities
-//!    (rule 10) and keys not in its team (rule 11), marks the challenge it used, and returns a random
+//!    (rule 10) and keys not in its team (rule 11), marks the challenge it used and the signed event, and returns a random
 //!    session token. Only a sign-in that starts a session uses a challenge up. One that is
 //!    refused starts none, and sent again it is checked again from the start, so there is nothing
 //!    of it to replay, and only members can add to what the bunker remembers.
@@ -140,6 +140,8 @@ pub struct Proven {
     /// The challenge of this bunker's it uses: the first live one in its body, with when it
     /// expires. The body held none of this bunker's that was used already.
     challenge: (String, i64),
+    /// The id of the signed event, hex, with the last second it is still accepted.
+    event: (String, i64),
 }
 
 /// Why `MemberProof::redeem` started no session.
@@ -159,6 +161,11 @@ struct Used {
     /// Each challenge that has started a session, with when it expires (Unix seconds). Kept for
     /// `USED_GRACE_SECONDS` past that.
     challenges: HashMap<String, i64>,
+    /// The id of each sign-in event that has started a session, with the last second the event
+    /// is still accepted (its `created_at` + `CREATED_AT_PAST_SECONDS`). Kept as long past that.
+    /// A sign-in can carry several challenges and uses one, so without this the same signed
+    /// sign-in could be sent again once that one is forgotten and use the next.
+    events: HashMap<String, i64>,
 }
 
 pub struct MemberProof {
@@ -220,8 +227,9 @@ impl MemberProof {
 
     /// The sign-in, once every rule passes: who signed it, and the challenge it uses, which is the
     /// first live one of this bunker's in its body. A body holding any challenge of this bunker's
-    /// that has started a session already is refused whole, so a sign-in carrying several can't
-    /// be sent again to use the next. Nothing is used up here; `redeem` does that.
+    /// that has started a session already is refused whole, and so is a signed event that has
+    /// started one, so a sign-in carrying several can't be sent again to use the next. Nothing
+    /// is used up here; `redeem` does that.
     pub fn verify(&self, authorization: &str, body: &str, now: i64) -> Result<Proven, ProofError> {
         let parsed: Option<serde_json::Value> = serde_json::from_str(body).ok();
         let proofs: Vec<String> = parsed
@@ -278,14 +286,22 @@ impl MemberProof {
         if single("payload").as_deref() != Some(sha256_hex(body.as_bytes()).as_str()) {
             return Err(ProofError::PayloadMismatch);
         }
+        // A signed sign-in starts one session, whichever of its challenges it would use now.
+        let id = event.id.to_hex();
+        if self.used.lock().unwrap_or_else(|p| p.into_inner()).events.contains_key(&id) {
+            return Err(ProofError::UnknownChallenge);
+        }
         match live {
-            Some(challenge) if !reused => Ok(Proven { pubkey: event.pubkey.to_hex(), challenge }),
+            Some(challenge) if !reused => Ok(Proven { pubkey: event.pubkey.to_hex(), challenge, event: (id, created_at + CREATED_AT_PAST_SECONDS) }),
             None if expired && !reused => Err(ProofError::ExpiredChallenge),
             _ => Err(ProofError::UnknownChallenge),
         }
     }
 
-    /// Starts the one session a proven sign-in may start, and then marks its challenge used. The
+    /// Starts the one session a proven sign-in may start, and then marks its challenge and its
+    /// signed event used. Both are judged by wall-clock time, so a clock set back by more than
+    /// `USED_GRACE_SECONDS` after one is forgotten could let a captured sign-in through again;
+    /// only the console, which holds the service secret, can send one. The
     /// caller has checked that the signer may have one. The check that it was not used already,
     /// the session and the marking happen under one lock, so the same sign-in sent twice at once
     /// starts one session, and a session that could not be started uses nothing up.
@@ -293,10 +309,12 @@ impl MemberProof {
         let (challenge, expires) = &proven.challenge;
         let mut used = self.used.lock().unwrap_or_else(|p| p.into_inner());
         used.challenges.retain(|_, expires| *expires + USED_GRACE_SECONDS >= now);
+        used.events.retain(|_, accepted_until| *accepted_until + USED_GRACE_SECONDS >= now);
         if *expires < now {
             return Err(RedeemError::Expired);
         }
-        if used.challenges.contains_key(challenge) {
+        let (event, accepted_until) = &proven.event;
+        if used.challenges.contains_key(challenge) || used.events.contains_key(event) {
             return Err(RedeemError::Used);
         }
         if used.challenges.len() >= MAX_USED_CHALLENGES {
@@ -304,6 +322,7 @@ impl MemberProof {
         }
         let session = self.start_session(&proven.pubkey, now).map_err(RedeemError::Database)?;
         used.challenges.insert(challenge.clone(), *expires);
+        used.events.insert(event.clone(), *accepted_until);
         Ok(session)
     }
 
