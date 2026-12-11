@@ -674,7 +674,8 @@ fn is_member_key(text: &str) -> bool {
 /// as this goes; for someone else only while they manage that identity's connections. The same
 /// rule `revoke_issued_for_others` ends them by, checked in the transaction that stores one, so
 /// none is stored after its issuer stopped managing it. An issuer that is not a key (a bunker run
-/// without enforcement) is not checked, as that rule leaves it alone.
+/// without enforcement) is not checked: that rule leaves an empty issuer alone, and the guard
+/// only ever passes a member's key.
 fn issuer_may_issue(conn: &Connection, issuer: &str, for_pubkey: &str, identity: Option<&str>) -> rusqlite::Result<bool> {
     if issuer == for_pubkey || !is_member_key(issuer) {
         return Ok(true);

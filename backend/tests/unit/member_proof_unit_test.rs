@@ -248,6 +248,29 @@ fn a_sign_in_carrying_several_challenges_uses_one_and_cannot_be_sent_again_for_t
 }
 
 #[test]
+fn one_signed_sign_in_starts_one_session_whichever_challenge_it_would_use_next() {
+    let proof = proof();
+    let keys = Keys::generate();
+    let now = Utc::now().timestamp();
+    // The first challenge is on its last second and the second is fresh.
+    let (old, fresh) = (proof.issue_challenge(now - CHALLENGE_TTL_SECONDS), proof.issue_challenge(now));
+    let (authorization, body) = sign_in_at(&keys, &[&old, &fresh], now);
+    // Two copies checked across that second pick different challenges.
+    let first = proof.verify(&authorization, &body, now).unwrap();
+    let second = proof.verify(&authorization, &body, now + 1).unwrap();
+    assert_ne!(first, second);
+    proof.redeem(&first, now).unwrap();
+    assert!(matches!(proof.redeem(&second, now + 1), Err(RedeemError::Used)));
+    // Once the old challenge is forgotten, another member's sign-in having pruned it, the same
+    // signed sign-in is still refused while its event is accepted.
+    let later = now + USED_GRACE_SECONDS + 1;
+    let other = proof.issue_challenge(later);
+    let (a, b) = sign_in_at(&Keys::generate(), &[&other], later);
+    proof.redeem(&proof.verify(&a, &b, later).unwrap(), later).unwrap();
+    assert_eq!(proof.verify(&authorization, &body, later), Err(ProofError::UnknownChallenge));
+}
+
+#[test]
 fn used_challenges_are_remembered_past_their_expiry_and_never_past_the_most() {
     let proof = proof();
     let keys = Keys::generate();
@@ -267,6 +290,26 @@ fn used_challenges_are_remembered_past_their_expiry_and_never_past_the_most() {
     let expired = now + CHALLENGE_TTL_SECONDS + 1;
     assert!(matches!(sign_in_once(expired), Err(RedeemError::TooManySignIns)));
     sign_in_once(expired + USED_GRACE_SECONDS).unwrap();
+}
+
+#[test]
+fn used_events_count_to_the_most_when_their_challenges_are_forgotten_first() {
+    let proof = proof();
+    let keys = Keys::generate();
+    let now = Utc::now().timestamp();
+    // Each sign-in uses a challenge on its last second, so the challenge is forgotten 60 s
+    // later while the signed event is remembered for 180 s.
+    let sign_in_once = |at: i64| {
+        let challenge = proof.issue_challenge(at - CHALLENGE_TTL_SECONDS);
+        let (authorization, body) = sign_in_at(&keys, &[&challenge], at);
+        proof.redeem(&proof.verify(&authorization, &body, at).unwrap(), at)
+    };
+    for _ in 0..MAX_USED_CHALLENGES {
+        sign_in_once(now).unwrap();
+    }
+    let later = now + USED_GRACE_SECONDS + 1;
+    assert!(matches!(sign_in_once(later), Err(RedeemError::TooManySignIns)));
+    sign_in_once(now + 120 + USED_GRACE_SECONDS + 1).unwrap();
 }
 
 #[test]

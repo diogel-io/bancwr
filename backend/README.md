@@ -181,7 +181,9 @@ then answer `404 {"error":"member_proof_off"}` and the signature decides alone, 
    uses that one challenge up, so a sign-in starts one session at most; one that is refused uses
    none up. Sent again unchanged it is refused again, unless what refused it has changed
    meanwhile: a key registered in the team inside the event's 120 s, for instance, can then be
-   given its session. The bunker remembers a used challenge until 60 s past its expiry, at most
+   given its session. The signed event is marked used as well, so the same sign-in is refused
+   whichever of its challenges it would use next. The bunker remembers a used challenge for at
+   least 60 s past its expiry, and a used event as long past the 120 s it is accepted, at most
    10,000 of them; past that, 429 `too_many_sign_ins`. It answers `{"session", "expires_at",
    "pubkey", "role"}`; 401 with the reason (`malformed_authorization`, `wrong_kind`, `bad_signature`,
    `stale_event`, `wrong_url`, `wrong_method`, `payload_mismatch`, `expired_challenge`,
