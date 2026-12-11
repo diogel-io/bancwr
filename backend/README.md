@@ -939,7 +939,8 @@ lead" applies only to identities they hold a `lead` grant on, checked on every r
   them, revoking their connections and unused tokens for it. A lead adds `member`s, removes members
   and themselves, and may make themselves a `member`; appointing a lead, or removing or demoting
   another lead, is an administrator's. Making a lead a member keeps their grant and their own
-  connections; what they issued for other members of the department ends. A
+  connections; what they issued for other members of the department ends, unless they are an
+  administrator. A
   member whose stored role is not recognised is `400 {"error":"member_cannot_sign"}`, and a role
   that is neither, or a body that is not such an object, is `400 {"error":"invalid_role"}`, never
   read as `member`. A lead's authority, and whether the member is another lead, are read in the
