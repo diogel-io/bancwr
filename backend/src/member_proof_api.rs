@@ -75,6 +75,7 @@ fn proof_for(proof: Option<&Arc<MemberProof>>, db: &Database, held: &[String], r
     // Only now is the challenge used up: a sign-in that starts no session leaves nothing behind.
     let (session, expires_at) = proof.redeem(&proven, now).map_err(|e| match e {
         RedeemError::Used => refuse(StatusCode::UNAUTHORIZED, json!({ "error": "not_authenticated", "reason": ProofError::UnknownChallenge.reason() })),
+        RedeemError::Expired => refuse(StatusCode::UNAUTHORIZED, json!({ "error": "not_authenticated", "reason": ProofError::ExpiredChallenge.reason() })),
         RedeemError::TooManySignIns => refuse(StatusCode::TOO_MANY_REQUESTS, json!({ "error": "too_many_sign_ins" })),
         RedeemError::Database(e) => database_error(e),
     })?;

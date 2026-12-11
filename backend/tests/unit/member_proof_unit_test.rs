@@ -18,6 +18,11 @@ fn proof() -> MemberProof {
 /// A sign-in signed now, carrying `proofs`, for the console's login URL.
 fn sign_in(keys: &Keys, proofs: &[&str]) -> (String, String) {
     let body = json!({ "challenge": "c", "proofs": proofs }).to_string();
+    (authorization_for(keys, &body), body)
+}
+
+/// The `Authorization` header of a sign-in signed now over `body`.
+fn authorization_for(keys: &Keys, body: &str) -> String {
     let event = EventBuilder::new(Kind::Custom(27235), "")
         .tags([
             Tag::parse(["u", &format!("{CONSOLE}/api/auth/login")]).unwrap(),
@@ -26,7 +31,7 @@ fn sign_in(keys: &Keys, proofs: &[&str]) -> (String, String) {
         ])
         .sign_with_keys(keys)
         .unwrap();
-    (format!("Nostr {}", nostr::base64::engine::general_purpose::STANDARD.encode(event.as_json())), body)
+    format!("Nostr {}", nostr::base64::engine::general_purpose::STANDARD.encode(event.as_json()))
 }
 
 #[test]
@@ -156,6 +161,12 @@ fn only_a_challenge_this_bunker_issued_unaltered_is_accepted() {
     many.push(&challenge);
     let (authorization, body) = sign_in(&keys, &many);
     assert_eq!(proof.verify(&authorization, &body, now), Err(ProofError::UnknownChallenge));
+    // Entries that are not text count towards those checked.
+    let mut entries = vec![serde_json::Value::Null; MAX_PROOFS_CHECKED];
+    entries.push(json!(challenge));
+    let body = json!({ "challenge": "c", "proofs": entries }).to_string();
+    let authorization = authorization_for(&keys, &body);
+    assert_eq!(proof.verify(&authorization, &body, now), Err(ProofError::UnknownChallenge));
 
     let (authorization, body) = sign_in(&keys, &["someone else's", &challenge]);
     assert_eq!(proof.verify(&authorization, &body, now).unwrap().pubkey, keys.public_key().to_hex());
@@ -235,4 +246,50 @@ fn a_stale_sign_in_is_refused() {
     let challenge = proof.issue_challenge(Utc::now().timestamp());
     let (authorization, body) = sign_in(&keys, &[&challenge]);
     assert_eq!(proof.verify(&authorization, &body, Utc::now().timestamp() + 200), Err(ProofError::Stale));
+}
+
+#[test]
+fn a_challenge_that_expired_before_it_is_redeemed_starts_no_session_even_on_an_earlier_clock() {
+    let proof = proof();
+    let keys = Keys::generate();
+    let now = Utc::now().timestamp();
+    let challenge = proof.issue_challenge(now - CHALLENGE_TTL_SECONDS);
+    let (authorization, body) = sign_in(&keys, &[&challenge]);
+    // Checked twice on its last second, and redeemed once then.
+    let first = proof.verify(&authorization, &body, now).unwrap();
+    let second = proof.verify(&authorization, &body, now).unwrap();
+    proof.redeem(&first, now).unwrap();
+    // A later redemption forgets the used challenge, which has expired by then.
+    let other = proof.issue_challenge(now);
+    let (authorization, body) = sign_in(&keys, &[&other]);
+    let later = proof.verify(&authorization, &body, now + 1).unwrap();
+    proof.redeem(&later, now + 1).unwrap();
+    // The second check is redeemed late, still holding the earlier time: it is refused.
+    assert!(matches!(proof.redeem(&second, now), Err(RedeemError::Expired)));
+    // And one simply redeemed after it expired is refused too.
+    let late = proof.issue_challenge(now - CHALLENGE_TTL_SECONDS);
+    let (authorization, body) = sign_in(&keys, &[&late]);
+    let proven = proof.verify(&authorization, &body, now).unwrap();
+    assert!(matches!(proof.redeem(&proven, now + 5), Err(RedeemError::Expired)));
+}
+
+#[test]
+fn a_session_that_cannot_be_started_uses_no_challenge_up() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("bunker.db").to_string_lossy().to_string();
+    let proof = MemberProof::new(CONSOLE, Arc::new(Database::new(&path).unwrap()));
+    let keys = Keys::generate();
+    let now = Utc::now().timestamp();
+    let challenge = proof.issue_challenge(now);
+    let (authorization, body) = sign_in(&keys, &[&challenge]);
+    let proven = proof.verify(&authorization, &body, now).unwrap();
+
+    let other = rusqlite::Connection::open(&path).unwrap();
+    other.execute_batch("ALTER TABLE member_sessions RENAME TO member_sessions_away;").unwrap();
+    assert!(matches!(proof.redeem(&proven, now), Err(RedeemError::Database(_))));
+    other.execute_batch("ALTER TABLE member_sessions_away RENAME TO member_sessions;").unwrap();
+
+    // The same sign-in still starts its session once the database answers.
+    let proven = proof.verify(&authorization, &body, now).unwrap();
+    proof.redeem(&proven, now).unwrap();
 }

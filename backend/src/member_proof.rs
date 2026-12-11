@@ -20,9 +20,9 @@
 //!    `BANCWR_CONSOLE_URL` + `/api/auth/login` as the `u` it requires, requires a live challenge
 //!    of its own in the body that has started no session (rule 9), refuses its own identities
 //!    (rule 10) and keys not in its team (rule 11), marks the challenge used, and returns a random
-//!    session token. Only a sign-in that starts a session uses a challenge up: one that fails
-//!    starts none however often it is sent, so there is nothing of it to replay, and only members
-//!    can add to what the bunker remembers.
+//!    session token. Only a sign-in that starts a session uses a challenge up. One that is
+//!    refused starts none, and sent again it is checked again from the start, so there is nothing
+//!    of it to replay, and only members can add to what the bunker remembers.
 //! 4. The console sends that token with each request it proxies for the member
 //!    (`x-bancwr-member-session`). The bunker accepts the member identity only when the token is
 //!    live and was started for that same pubkey (`proxy_auth::guard`).
@@ -141,9 +141,21 @@ pub struct Proven {
 pub enum RedeemError {
     /// Another sign-in used the challenge first.
     Used,
+    /// The challenge expired between the check and the redemption.
+    Expired,
     /// `MAX_USED_CHALLENGES` are remembered already.
     TooManySignIns,
     Database(anyhow::Error),
+}
+
+#[derive(Default)]
+struct Used {
+    /// Each challenge that has started a session, with when it expires (Unix seconds).
+    challenges: HashMap<String, i64>,
+    /// The latest time any redemption has seen. A used challenge is forgotten only once this is
+    /// past its expiry, and no challenge that expired before it is redeemed, so a redemption
+    /// working from an earlier clock reading can't bring a forgotten one back.
+    latest: i64,
 }
 
 pub struct MemberProof {
@@ -151,8 +163,7 @@ pub struct MemberProof {
     login_url: String,
     /// The key challenges are authenticated under, made when this process starts and never stored.
     challenge_key: [u8; 32],
-    /// Each challenge that has started a session, with when it expires (Unix seconds).
-    used: Mutex<HashMap<String, i64>>,
+    used: Mutex<Used>,
     db: Arc<Database>,
 }
 
@@ -212,15 +223,15 @@ impl MemberProof {
             .as_ref()
             .and_then(|v| v.get("proofs"))
             .and_then(|p| p.as_array())
-            .map(|a| a.iter().filter_map(|p| p.as_str().map(str::to_string)).collect())
+            .map(|a| a.iter().take(MAX_PROOFS_CHECKED).filter_map(|p| p.as_str().map(str::to_string)).collect())
             .unwrap_or_default();
         let (mut live, mut expired) = (Vec::new(), false);
         {
             let used = self.used.lock().unwrap_or_else(|p| p.into_inner());
-            for proof in proofs.iter().take(MAX_PROOFS_CHECKED) {
+            for proof in &proofs {
                 match self.challenge_expiry(proof) {
                     Some(expires) if expires < now => expired = true,
-                    Some(expires) if !used.contains_key(proof) && !live.iter().any(|(c, _)| c == proof) => live.push((proof.clone(), expires)),
+                    Some(expires) if !used.challenges.contains_key(proof) && !live.iter().any(|(c, _)| c == proof) => live.push((proof.clone(), expires)),
                     _ => {}
                 }
             }
@@ -267,25 +278,29 @@ impl MemberProof {
         Ok(Proven { pubkey: event.pubkey.to_hex(), challenges: live })
     }
 
-    /// Starts the one session a proven sign-in may start: marks its challenges used, then starts
-    /// the session. The caller has checked that the signer may have one. Marking and the check
-    /// that none was used already happen together, so the same sign-in sent twice at once starts
-    /// one session.
+    /// Starts the one session a proven sign-in may start, and then marks its challenges used. The
+    /// caller has checked that the signer may have one. The check that none was used already, the
+    /// session and the marking happen under one lock, so the same sign-in sent twice at once
+    /// starts one session, and a session that could not be started uses nothing up.
     pub fn redeem(&self, proven: &Proven, now: i64) -> Result<(String, i64), RedeemError> {
-        {
-            let mut used = self.used.lock().unwrap_or_else(|p| p.into_inner());
-            used.retain(|_, expires| *expires >= now);
-            if proven.challenges.iter().any(|(challenge, _)| used.contains_key(challenge)) {
-                return Err(RedeemError::Used);
-            }
-            if used.len() + proven.challenges.len() > MAX_USED_CHALLENGES {
-                return Err(RedeemError::TooManySignIns);
-            }
-            for (challenge, expires) in &proven.challenges {
-                used.insert(challenge.clone(), *expires);
-            }
+        let mut used = self.used.lock().unwrap_or_else(|p| p.into_inner());
+        used.latest = used.latest.max(now);
+        let now = used.latest;
+        used.challenges.retain(|_, expires| *expires >= now);
+        if proven.challenges.iter().any(|(_, expires)| *expires < now) {
+            return Err(RedeemError::Expired);
         }
-        self.start_session(&proven.pubkey, now).map_err(RedeemError::Database)
+        if proven.challenges.iter().any(|(challenge, _)| used.challenges.contains_key(challenge)) {
+            return Err(RedeemError::Used);
+        }
+        if used.challenges.len() + proven.challenges.len() > MAX_USED_CHALLENGES {
+            return Err(RedeemError::TooManySignIns);
+        }
+        let session = self.start_session(&proven.pubkey, now).map_err(RedeemError::Database)?;
+        for (challenge, expires) in &proven.challenges {
+            used.challenges.insert(challenge.clone(), *expires);
+        }
+        Ok(session)
     }
 
     /// Starts a session for `pubkey`: the token to give the console once, and when it expires.

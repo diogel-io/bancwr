@@ -177,8 +177,9 @@ then answer `404 {"error":"member_proof_off"}` and the signature decides alone, 
    "body": "<the exact body signed>"}`. The bunker checks the event as the console does, with
    `BANCWR_CONSOLE_URL` + `/api/auth/login` as its `u`, and needs a live challenge of its own in
    `proofs` (the first 64 are read) that has started no session. A sign-in that starts a session
-   uses its challenges up, so each starts one session at most; one that is refused uses none up
-   and stays refused however often it is sent. The bunker remembers used challenges until they
+   uses its challenges up, so each starts one session at most; one that is refused uses none up.
+   Sent again unchanged it is refused again, unless what refused it has changed meanwhile: a key
+   registered in the team inside the event's 120 s, for instance, can then be given its session. The bunker remembers used challenges until they
    expire, at most 10,000; past that, 429 `too_many_sign_ins`. It answers `{"session",
    "expires_at", "pubkey", "role"}`; 401 with the reason (`malformed_authorization`, `wrong_kind`, `bad_signature`,
    `stale_event`, `wrong_url`, `wrong_method`, `payload_mismatch`, `expired_challenge`,
