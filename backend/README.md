@@ -176,12 +176,14 @@ then answer `404 {"error":"member_proof_off"}` and the signature decides alone, 
 3. `POST /api/bunker/auth/proof`, as `service`, with `{"authorization": "Nostr <base64 event>",
    "body": "<the exact body signed>"}`. The bunker checks the event as the console does, with
    `BANCWR_CONSOLE_URL` + `/api/auth/login` as its `u`, and needs a live challenge of its own in
-   `proofs` (the first 64 are read) that has started no session. A sign-in that starts a session
-   uses its challenges up, so each starts one session at most; one that is refused uses none up.
-   Sent again unchanged it is refused again, unless what refused it has changed meanwhile: a key
-   registered in the team inside the event's 120 s, for instance, can then be given its session. The bunker remembers used challenges until they
-   expire, at most 10,000; past that, 429 `too_many_sign_ins`. It answers `{"session",
-   "expires_at", "pubkey", "role"}`; 401 with the reason (`malformed_authorization`, `wrong_kind`, `bad_signature`,
+   `proofs` (the first 64 are read). It uses the first live one, and refuses a body that holds
+   any challenge of its own that has started a session already. A sign-in that starts a session
+   uses that one challenge up, so a sign-in starts one session at most; one that is refused uses
+   none up. Sent again unchanged it is refused again, unless what refused it has changed
+   meanwhile: a key registered in the team inside the event's 120 s, for instance, can then be
+   given its session. The bunker remembers a used challenge until 60 s past its expiry, at most
+   10,000 of them; past that, 429 `too_many_sign_ins`. It answers `{"session", "expires_at",
+   "pubkey", "role"}`; 401 with the reason (`malformed_authorization`, `wrong_kind`, `bad_signature`,
    `stale_event`, `wrong_url`, `wrong_method`, `payload_mismatch`, `expired_challenge`,
    `unknown_challenge`); 403 `{"error":"forbidden","reason":"bunker_key"}` for one of the bunker's
    own identities; 403 `not_registered` for a key not in its team.
@@ -545,13 +547,14 @@ restart with a larger window still finds them, and pruned hourly.
 One app's requests are recorded no faster than the highest rate limit a connection can have (600 a
 minute, with a burst of 100), whatever the method and whatever the connection's own limit. A
 request beyond that is ignored and logged before it is recorded, so a later copy is tried again. A
-copy of a request already handled costs nothing. At most 40,000 entries are kept for one app, which
-is more than that rate allows in 65 minutes.
+copy of a request already handled costs nothing. At most 45,000 entries are kept for one app, which
+is more than that rate allows in the 70 minutes an entry can be kept (a request dated 5 minutes
+ahead stays until it is 65 minutes old).
 
 About 200,000 are kept in all. Once that many are, an app's request is ignored and logged only
 while that app holds an equal share of them or more, counted over the apps that hold any. An app
 that has sent little is still answered, and the table grows past 200,000 only by what such apps
-send. At either limit, entries no window accepts any more are dropped first. An entry inside the
+send. That has no fixed upper bound: it grows with the number of connected apps. At either limit, entries no window accepts any more are dropped first. An entry inside the
 window is never forgotten, because its request could then be replayed.
 
 ### Connecting an app (#53)
