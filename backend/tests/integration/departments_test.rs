@@ -411,3 +411,129 @@ async fn a_lead_reads_no_logs_metrics_relays_or_configuration_and_changes_no_rol
     assert_eq!(send(&c.app, Method::PATCH, &format!("/api/bunker/team/{}", peter), &c.pam, Some(json!({ "role": "administrator" }))).await.status(), StatusCode::FORBIDDEN);
     assert_eq!(send(&c.app, Method::DELETE, &format!("/api/bunker/team/{}", peter), &c.pam, None).await.status(), StatusCode::FORBIDDEN);
 }
+
+/// Why each active connection and unused token for `member` ended, by the id of its token: None
+/// while it is still usable.
+fn ended(c: &Company, token: &IssueTokenResponse) -> Option<String> {
+    if let Some(connection) = c.app.db.list_nip46_connections(None).unwrap().into_iter().find(|x| x.token_id == token.id) {
+        return connection.revoked_reason;
+    }
+    let stored = c.app.db.list_nip46_tokens().unwrap().into_iter().find(|t| t.id == token.id).unwrap();
+    stored.revoked_at.map(|_| "revoked".to_string())
+}
+
+const TOKENS: &str = "/api/bunker/connections/tokens";
+
+async fn issue(c: &Company, who: &str, identity: &str, member: &str) -> IssueTokenResponse {
+    let res = send(&c.app, Method::POST, TOKENS, who, Some(json!({ "label": "x", "kinds": [1], "identity": identity, "for_pubkey": member }))).await;
+    assert_eq!(res.status(), StatusCode::OK);
+    res.json().await.unwrap()
+}
+
+/// What a lead issued for another member of the department: a connection and an unused token.
+/// Beside them, the lead's own connection and one an administrator issued for the same member.
+struct Issued {
+    connection: IssueTokenResponse,
+    unused: IssueTokenResponse,
+    leads_own: IssueTokenResponse,
+    by_admin: IssueTokenResponse,
+}
+
+async fn pam_issues_for_peter(c: &Company) -> Issued {
+    let admin = hex(&c.app.admin);
+    let issued = Issued {
+        connection: issue(c, &c.pam, &c.sales, &c.peter).await,
+        unused: issue(c, &c.pam, &c.sales, &c.peter).await,
+        leads_own: issue(c, &c.pam, &c.sales, &c.pam).await,
+        by_admin: issue(c, &admin, &c.sales, &c.peter).await,
+    };
+    connect(c, &issued.connection, &c.sales).await;
+    connect(c, &issued.leads_own, &c.sales).await;
+    connect(c, &issued.by_admin, &c.sales).await;
+    issued
+}
+
+#[tokio::test]
+async fn what_a_lead_issued_for_others_ends_when_they_are_made_a_member_of_the_department() {
+    let c = company().await;
+    let admin = hex(&c.app.admin);
+    let issued = pam_issues_for_peter(&c).await;
+
+    let res = send(&c.app, Method::PUT, &format!("/api/bunker/identities/{}/members/{}", c.sales, c.pam), &admin, Some(json!({ "role": "member" }))).await;
+    assert_eq!(res.status(), StatusCode::OK);
+
+    assert_eq!(ended(&c, &issued.connection).as_deref(), Some("issuer_lost_access"));
+    assert_eq!(ended(&c, &issued.unused).as_deref(), Some("revoked"));
+    assert_eq!(ended(&c, &issued.leads_own), None, "she is still a member, so her own connection stays");
+    assert_eq!(ended(&c, &issued.by_admin), None, "an administrator issued it");
+
+    let events = c.app.db.audit_events().unwrap();
+    let detail = format!("reason=issuer_lost_access;issued_by={}", c.pam);
+    let recorded: Vec<_> = events.iter().filter(|e| e.detail.as_deref() == Some(detail.as_str())).collect();
+    assert_eq!(recorded.len(), 2, "the connection and the token");
+    assert!(recorded.iter().all(|e| e.member_pubkey.as_deref() == Some(c.peter.as_str())));
+    assert!(recorded.iter().any(|e| e.action == action::CONNECTION_REVOKED) && recorded.iter().any(|e| e.action == action::TOKEN_REVOKED));
+}
+
+#[tokio::test]
+async fn what_a_lead_issued_for_others_ends_when_their_grant_is_removed() {
+    let c = company().await;
+    let admin = hex(&c.app.admin);
+    let issued = pam_issues_for_peter(&c).await;
+
+    let res = send(&c.app, Method::DELETE, &format!("/api/bunker/identities/{}/members/{}", c.sales, c.pam), &admin, None).await;
+    assert_eq!(res.status(), StatusCode::OK);
+
+    assert_eq!(ended(&c, &issued.connection).as_deref(), Some("issuer_lost_access"));
+    assert_eq!(ended(&c, &issued.unused).as_deref(), Some("revoked"));
+    assert_eq!(ended(&c, &issued.leads_own).as_deref(), Some("access_removed"));
+    assert_eq!(ended(&c, &issued.by_admin), None);
+}
+
+#[tokio::test]
+async fn what_a_lead_issued_for_others_ends_when_they_are_removed_from_the_vault() {
+    let c = company().await;
+    let admin = hex(&c.app.admin);
+    let issued = pam_issues_for_peter(&c).await;
+
+    let pam = c.app.db.find_member_by_pubkey(&c.pam).unwrap().unwrap();
+    let res = send(&c.app, Method::DELETE, &format!("/api/bunker/team/{}", pam.id), &admin, None).await;
+    assert_eq!(res.status(), StatusCode::OK);
+
+    assert_eq!(ended(&c, &issued.connection).as_deref(), Some("issuer_lost_access"));
+    assert_eq!(ended(&c, &issued.unused).as_deref(), Some("revoked"));
+    assert_eq!(ended(&c, &issued.leads_own).as_deref(), Some("member_removed"));
+    assert_eq!(ended(&c, &issued.by_admin), None);
+}
+
+#[tokio::test]
+async fn what_an_administrator_issued_for_others_ends_when_they_are_made_a_signer_except_where_they_lead() {
+    let c = company().await;
+    let admin = hex(&c.app.admin);
+    // Ada is a second administrator, and also leads Support.
+    let ada = hex(&Keys::generate());
+    c.app.db.add_team_member("Ada", &ada, Role::Administrator).unwrap();
+    c.app.db.grant_identity_as(Some(&c.support), &ada, DepartmentRole::Lead, None, chrono::Utc::now()).unwrap();
+    let sales = issue(&c, &ada, &c.sales, &c.peter).await;
+    let sales_unused = issue(&c, &ada, &c.sales, &c.peter).await;
+    let support = issue(&c, &ada, &c.support, &c.james).await;
+    let by_admin = issue(&c, &admin, &c.sales, &c.peter).await;
+    connect(&c, &sales, &c.sales).await;
+    connect(&c, &support, &c.support).await;
+    connect(&c, &by_admin, &c.sales).await;
+
+    let member = c.app.db.find_member_by_pubkey(&ada).unwrap().unwrap();
+    let res = send(&c.app, Method::PATCH, &format!("/api/bunker/team/{}", member.id), &admin, Some(json!({ "role": "signer" }))).await;
+    assert_eq!(res.status(), StatusCode::OK);
+
+    assert_eq!(ended(&c, &sales).as_deref(), Some("issuer_lost_access"));
+    assert_eq!(ended(&c, &sales_unused).as_deref(), Some("revoked"));
+    assert_eq!(ended(&c, &support), None, "she still leads Support");
+    assert_eq!(ended(&c, &by_admin), None, "another administrator issued it");
+
+    // Removing her from the vault ends the rest.
+    let res = send(&c.app, Method::DELETE, &format!("/api/bunker/team/{}", member.id), &admin, None).await;
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(ended(&c, &support).as_deref(), Some("issuer_lost_access"));
+    assert_eq!(ended(&c, &by_admin), None);
+}

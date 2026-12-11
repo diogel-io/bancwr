@@ -887,3 +887,95 @@ fn migrating_to_21_adds_ask_ungranted_and_existing_tokens_and_connections_read_a
     assert_eq!(user_version(&file), LATEST_VERSION as i64);
     assert_eq!(db.list_nip46_connections(None).unwrap().len(), 1);
 }
+
+/// A version 23 database holding what five issuers left for Peter: one removed since, one made a
+/// signer since, one still an administrator, Peter himself, and a bunker run without enforcement
+/// (no issuer). Each issued a token an app connected with and one still unused. Returns the file
+/// and the issuers' keys, in that order.
+fn database_before_24() -> (NamedTempFile, [String; 5]) {
+    use bunker::db::ClientMetadata;
+    use bunker::nip46::{hash_secret, sign_permission};
+    let file = NamedTempFile::new().unwrap();
+    let path = file.path().to_str().unwrap().to_string();
+    let db = Database::new(&path).unwrap();
+    let key = || Keys::generate().public_key().to_hex();
+    let (removed, demoted, admin, peter) = (key(), key(), key(), key());
+    for (name, pubkey) in [("Gone", &removed), ("Dee", &demoted), ("Ada", &admin)] {
+        db.add_team_member(name, pubkey, Role::Administrator).unwrap();
+    }
+    db.add_team_member("Peter", &peter, Role::Signer).unwrap();
+    let issuers = [removed.clone(), demoted.clone(), admin, peter.clone(), String::new()];
+    let now = chrono::Utc::now();
+    for (n, issuer) in issuers.iter().enumerate() {
+        for used in [true, false] {
+            let secret = format!("secret-{n}-{used}");
+            db.create_nip46_token(&hash_secret(&secret), &peter, issuer, &format!("{n}-{used}"), &[sign_permission(1)], now, now + chrono::Duration::hours(1)).unwrap();
+            if used {
+                db.redeem_nip46_token(&hash_secret(&secret), &key(), None, &ClientMetadata::default(), now).unwrap().unwrap();
+            }
+        }
+    }
+    drop(db);
+    // As a bunker before the rule left them: the issuer gone or made a signer, their work untouched.
+    let conn = Connection::open(&path).unwrap();
+    conn.execute("DELETE FROM team_members WHERE pubkey = ?1", params![removed]).unwrap();
+    conn.execute("UPDATE team_members SET role = 'signer' WHERE pubkey = ?1", params![demoted]).unwrap();
+    conn.execute_batch("DELETE FROM audit_events; PRAGMA user_version = 23;").unwrap();
+    (file, issuers)
+}
+
+/// For each token label, why its connection ended (or whether the unused token was revoked).
+fn ended_by_label(file: &NamedTempFile) -> std::collections::HashMap<String, Option<String>> {
+    let conn = Connection::open(file.path()).unwrap();
+    let mut stmt = conn
+        .prepare(
+            "SELECT t.label, CASE WHEN c.id IS NOT NULL THEN c.revoked_reason WHEN t.revoked_at IS NOT NULL THEN 'revoked' END
+             FROM nip46_tokens t LEFT JOIN nip46_connections c ON c.token_id = t.id",
+        )
+        .unwrap();
+    let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+    rows.collect::<Result<_, _>>().unwrap()
+}
+
+#[test]
+fn migration_24_ends_what_a_removed_or_demoted_issuer_left_and_nothing_else() {
+    let (file, issuers) = database_before_24();
+    drop(Database::new(file.path().to_str().unwrap()).unwrap());
+    assert_eq!(user_version(&file), LATEST_VERSION as i64);
+
+    let ended = ended_by_label(&file);
+    assert_eq!(ended.len(), 10);
+    for n in [0, 1] {
+        assert_eq!(ended[&format!("{n}-true")].as_deref(), Some("issuer_lost_access"), "issuer {n}'s connection");
+        assert_eq!(ended[&format!("{n}-false")].as_deref(), Some("revoked"), "issuer {n}'s unused token");
+    }
+    for n in [2, 3, 4] {
+        assert_eq!(ended[&format!("{n}-true")], None, "issuer {n}'s connection is kept");
+        assert_eq!(ended[&format!("{n}-false")], None, "issuer {n}'s unused token is kept");
+    }
+
+    // Each is recorded, naming who issued it.
+    let conn = Connection::open(file.path()).unwrap();
+    let mut stmt = conn.prepare("SELECT action, detail FROM audit_events ORDER BY action, detail").unwrap();
+    let events: Vec<(String, String)> = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().collect::<Result<_, _>>().unwrap();
+    let mut expected: Vec<(String, String)> = Vec::new();
+    for action in ["connection_revoked", "token_revoked"] {
+        for issuer in &issuers[..2] {
+            expected.push((action.to_string(), format!("reason=issuer_lost_access;issued_by={issuer}")));
+        }
+    }
+    expected.sort();
+    assert_eq!(events, expected);
+}
+
+#[test]
+fn rerunning_migration_24_ends_nothing_more() {
+    let (file, _) = database_before_24();
+    drop(Database::new(file.path().to_str().unwrap()).unwrap());
+    let first = ended_by_label(&file);
+    Connection::open(file.path()).unwrap().execute_batch("PRAGMA user_version = 23;").unwrap();
+    drop(Database::new(file.path().to_str().unwrap()).unwrap());
+    assert_eq!(ended_by_label(&file), first);
+    let events: i64 = Connection::open(file.path()).unwrap().query_row("SELECT count(*) FROM audit_events", [], |r| r.get(0)).unwrap();
+    assert_eq!(events, 4);
+}

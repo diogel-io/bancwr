@@ -509,8 +509,10 @@ impl Database {
     /// An administrator changes it from the team page (`PATCH /api/bunker/team/:id`, #99), and the
     /// first-administrator bootstrap promotes. `pubkey` must be canonical hex.
     ///
-    /// Both roles sign (#143), so a member keeps their NIP-46 connections and tokens through a role
-    /// change. The only administrator is never demoted, for the reason `remove_team_member` gives.
+    /// Both roles sign (#143), so a member keeps their own NIP-46 connections and tokens through a
+    /// role change. What an administrator issued for other members ends when they are made a
+    /// signer, except for a department they lead (`revoke_issued_for_others`). The only
+    /// administrator is never demoted, for the reason `remove_team_member` gives.
     pub fn change_member_role(&self, pubkey: &str, role: Role) -> anyhow::Result<RoleChangeOutcome> {
         self.change_member_role_as(pubkey, role, None)
     }
@@ -547,6 +549,9 @@ impl Database {
                 now,
             )?;
         }
+        // An administrator made a signer no longer manages every identity's connections: what they
+        // issued for other members ends, except in a department they lead.
+        revoke_issued_for_others(&tx, pubkey, now)?;
         tx.commit()?;
         Ok(RoleChangeOutcome::Changed)
     }
@@ -585,6 +590,8 @@ impl Database {
             // Their NIP-46 tokens and connections end with them (#53), in the same transaction.
             if let Some((pubkey, _)) = &member {
                 revoke_member_access(&tx, pubkey, "member_removed", now)?;
+                // And what they issued for other members: they are no longer here to manage it.
+                revoke_issued_for_others(&tx, pubkey, now)?;
                 // And their identity grants (#103), so a key added again later starts with none.
                 tx.execute("DELETE FROM identity_access WHERE member_pubkey = ?1", params![pubkey])?;
             }
@@ -643,6 +650,102 @@ fn revoke_member_access(conn: &Connection, pubkey: &str, reason: &str, now: Date
         )?;
     }
     Ok((connections.len(), tokens.len()))
+}
+
+/// Why a connection or token ends when the member who issued it for someone else may no longer
+/// manage connections for its identity.
+pub const ISSUER_LOST_ACCESS_REASON: &str = "issuer_lost_access";
+
+/// Revokes the active connections and unused tokens `issuer` issued for other members, for every
+/// identity `issuer` may no longer manage connections for, recording each, inside the caller's
+/// transaction. A member manages them as an administrator, or as a lead of the identity's
+/// department (`may_lead`), so this runs wherever either can end: removal, a role change, and a
+/// lead grant removed or made a member's. What `issuer` issued for themselves follows their own
+/// access and is left to the caller. Returns how many connections and tokens it revoked.
+pub(crate) fn revoke_issued_for_others(conn: &Connection, issuer: &str, now: DateTime<Utc>) -> rusqlite::Result<(usize, usize)> {
+    if issuer.is_empty() {
+        return Ok((0, 0));
+    }
+    // A condition on the row's identity column: `issuer` (?1) still manages its connections.
+    let still_manages = |identity: &str| {
+        format!(
+            "(EXISTS(SELECT 1 FROM team_members m WHERE m.pubkey = ?1 AND m.role = 'administrator')
+              OR (EXISTS(SELECT 1 FROM team_members m WHERE m.pubkey = ?1 {})
+                  AND EXISTS(SELECT 1 FROM identity_access a WHERE a.member_pubkey = ?1 AND a.identity_pubkey = COALESCE({}, '')
+                             AND a.role = 'lead' AND {})))",
+            MEMBER_CAN_SIGN, identity, GRANT_COUNTS
+        )
+    };
+    let connections: Vec<(String, String, String, Option<String>)> = {
+        let mut stmt = conn.prepare(&format!(
+            "SELECT c.id, c.client_pubkey, c.for_pubkey, c.identity_pubkey FROM nip46_connections c JOIN nip46_tokens t ON t.id = c.token_id
+             WHERE t.issued_by = ?1 AND c.for_pubkey != ?1 AND c.revoked_at IS NULL AND NOT {}",
+            still_manages("c.identity_pubkey")
+        ))?;
+        let rows = stmt.query_map(params![issuer], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)))?;
+        rows.collect::<Result<_, _>>()?
+    };
+    let tokens: Vec<(String, String, Option<String>)> = {
+        let mut stmt = conn.prepare(&format!(
+            "SELECT t.id, t.for_pubkey, t.identity_pubkey FROM nip46_tokens t
+             WHERE t.issued_by = ?1 AND t.for_pubkey != ?1 AND t.revoked_at IS NULL AND t.used_at IS NULL AND NOT {}",
+            still_manages("t.identity_pubkey")
+        ))?;
+        let rows = stmt.query_map(params![issuer], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
+        rows.collect::<Result<_, _>>()?
+    };
+    let detail = format!("reason={};issued_by={}", ISSUER_LOST_ACCESS_REASON, issuer);
+    for (id, client, member, identity) in &connections {
+        conn.execute(
+            "UPDATE nip46_connections SET revoked_at = ?2, revoked_reason = ?3 WHERE id = ?1 AND revoked_at IS NULL",
+            params![id, now.to_rfc3339(), ISSUER_LOST_ACCESS_REASON],
+        )?;
+        audit::record(
+            conn,
+            &Audit {
+                member: Some(member),
+                connection_id: Some(id),
+                client_pubkey: Some(client),
+                identity: identity.as_deref(),
+                detail: Some(detail.clone()),
+                ..Audit::new(action::CONNECTION_REVOKED)
+            },
+            now,
+        )?;
+    }
+    for (id, member, identity) in &tokens {
+        conn.execute("UPDATE nip46_tokens SET revoked_at = ?2 WHERE id = ?1 AND revoked_at IS NULL AND used_at IS NULL", params![id, now.to_rfc3339()])?;
+        audit::record(
+            conn,
+            &Audit { member: Some(member), token_id: Some(id), identity: identity.as_deref(), detail: Some(detail.clone()), ..Audit::new(action::TOKEN_REVOKED) },
+            now,
+        )?;
+    }
+    Ok((connections.len(), tokens.len()))
+}
+
+/// `revoke_issued_for_others` for every member key that issued an active connection or unused
+/// token for someone else, inside the caller's transaction: what a migration runs once, for
+/// issuers removed or demoted before that rule existed. An issuer that is not a key (empty, from a
+/// bunker run without enforcement) is left alone. Returns how many connections and tokens it
+/// revoked.
+pub(crate) fn revoke_all_issued_without_authority(conn: &Connection, now: DateTime<Utc>) -> rusqlite::Result<(usize, usize)> {
+    let issuers: Vec<String> = {
+        let mut stmt = conn.prepare(
+            "SELECT DISTINCT t.issued_by FROM nip46_tokens t
+             WHERE t.issued_by != t.for_pubkey AND length(t.issued_by) = 64 AND t.issued_by NOT GLOB '*[^0-9a-f]*'
+               AND ((t.revoked_at IS NULL AND t.used_at IS NULL)
+                    OR EXISTS(SELECT 1 FROM nip46_connections c WHERE c.token_id = t.id AND c.revoked_at IS NULL))",
+        )?;
+        let rows = stmt.query_map([], |row| row.get(0))?;
+        rows.collect::<Result<_, _>>()?
+    };
+    let mut revoked = (0, 0);
+    for issuer in &issuers {
+        let (connections, tokens) = revoke_issued_for_others(conn, issuer, now)?;
+        revoked = (revoked.0 + connections, revoked.1 + tokens);
+    }
+    Ok(revoked)
 }
 
 fn team_member_from_row(
@@ -770,12 +873,17 @@ pub struct ClientMetadata {
 /// The most new NIP-46 sender keys recorded in any hour (`Database::record_nip46_sender`).
 pub const NEW_NIP46_SENDERS_PER_HOUR: i64 = 1000;
 
-/// The most NIP-46 request ids kept as handled (#157), in all and for one sender. A claim beyond
-/// either is refused rather than making room, because forgetting an id inside the window would let
-/// that request be replayed. Only connected apps claim, and the limit for one sender keeps a single
-/// app, however busy or compromised, from filling the table for the others. Claims are kept for 65
-/// minutes (`relay::oldest_claim_kept`), and the limit for one sender is above what an app at the
-/// highest rate limit (600 a minute, #101) sends in that time.
+/// The most NIP-46 request ids kept as handled (#157), in all and for one sender. A claim is
+/// refused rather than making room, because forgetting an id inside the window would let that
+/// request be replayed. Only connected apps claim, and the relay client lets one sender claim no
+/// faster than the highest rate limit (`relay::CLAIM_LIMIT`: 600 a minute, #101). Claims are kept
+/// for 65 minutes (`relay::oldest_claim_kept`), so the limit for one sender is above what any app
+/// can claim in that time.
+///
+/// The limit in all is shared out: once that many are kept, a sender is refused only while it
+/// holds at least an equal share of them, counted over the senders that hold any. An app that has
+/// claimed little is then still answered, however many the busiest hold, and the table can pass
+/// the limit only by what those apps claim.
 pub const MAX_NIP46_HANDLED_EVENTS: i64 = 200_000;
 pub const MAX_NIP46_HANDLED_PER_SENDER: i64 = 40_000;
 
@@ -790,9 +898,13 @@ pub enum Claim {
     New,
     /// Already handled, before or after a restart.
     Handled,
-    /// `MAX_NIP46_HANDLED_EVENTS` are kept already, or `MAX_NIP46_HANDLED_PER_SENDER` for this
-    /// sender, even after forgetting those past the window: not handled.
+    /// `MAX_NIP46_HANDLED_PER_SENDER` are kept for this sender already, or
+    /// `MAX_NIP46_HANDLED_EVENTS` in all while this sender holds an equal share of them or more,
+    /// even after forgetting those past the window: not handled.
     Full,
+    /// Not handled before, and the caller's `may_claim` said not to claim it now: not handled, and
+    /// not recorded, so a later copy is tried again.
+    Limited,
 }
 
 /// Why `redeem_nip46_token` refused a connection.
@@ -1573,15 +1685,42 @@ impl Database {
     /// At a limit, the ids created before `expired_before` (Unix seconds), which no window accepts
     /// any more, are forgotten first, and the claim is tried again.
     pub fn claim_nip46_event(&self, event_id: &str, sender: &str, created_at: i64, expired_before: i64, now: DateTime<Utc>) -> anyhow::Result<Claim> {
+        self.claim_nip46_event_if(event_id, sender, created_at, expired_before, now, || true)
+    }
+
+    /// `claim_nip46_event`, asking `may_claim` first when the request was not handled before:
+    /// false gives `Limited` and records nothing. A copy of a handled request never asks, so it
+    /// costs its sender nothing.
+    pub fn claim_nip46_event_if(
+        &self,
+        event_id: &str,
+        sender: &str,
+        created_at: i64,
+        expired_before: i64,
+        now: DateTime<Utc>,
+        may_claim: impl FnOnce() -> bool,
+    ) -> anyhow::Result<Claim> {
         let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("Lock error: {}", e))?;
         let handled: bool = conn.query_row("SELECT EXISTS(SELECT 1 FROM nip46_handled_events WHERE event_id = ?1)", params![event_id], |row| row.get(0))?;
         if handled {
             return Ok(Claim::Handled);
         }
+        if !may_claim() {
+            return Ok(Claim::Limited);
+        }
         let at_a_limit = |conn: &Connection| -> rusqlite::Result<bool> {
-            let kept: i64 = conn.query_row("SELECT COUNT(*) FROM nip46_handled_events", [], |row| row.get(0))?;
             let theirs: i64 = conn.query_row("SELECT COUNT(*) FROM nip46_handled_events WHERE sender = ?1", params![sender], |row| row.get(0))?;
-            Ok(kept >= MAX_NIP46_HANDLED_EVENTS || theirs >= MAX_NIP46_HANDLED_PER_SENDER)
+            if theirs >= MAX_NIP46_HANDLED_PER_SENDER {
+                return Ok(true);
+            }
+            let kept: i64 = conn.query_row("SELECT COUNT(*) FROM nip46_handled_events", [], |row| row.get(0))?;
+            if kept < MAX_NIP46_HANDLED_EVENTS {
+                return Ok(false);
+            }
+            // Full in all: refused only at an equal share or more. A sender that holds none is
+            // never at one.
+            let senders: i64 = conn.query_row("SELECT COUNT(DISTINCT sender) FROM nip46_handled_events", [], |row| row.get(0))?;
+            Ok(theirs > 0 && theirs.saturating_mul(senders) >= kept)
         };
         if at_a_limit(&conn)? {
             conn.execute("DELETE FROM nip46_handled_events WHERE created_at < ?1", params![expired_before])?;
@@ -2548,7 +2687,7 @@ impl Database {
     /// `department_lead_removed`, all by `actor`. An administrator only identity refuses it.
     /// Appointing the first lead while grants don't matter yet first grants the primary to every
     /// member who may sign, as adding the first identity does. A lead made a member keeps their
-    /// grant and connections.
+    /// grant and their own connections; what they issued for other members of the department ends.
     pub fn grant_identity_as(
         &self,
         identity: Option<&str>,
@@ -2621,6 +2760,10 @@ impl Database {
                     &Audit { actor, member: Some(member), identity, detail: Some(format!("from={};to={}", current, role)), ..Audit::new(change) },
                     now,
                 )?;
+                // A lead made a member no longer manages the department's connections.
+                if role != DepartmentRole::Lead {
+                    revoke_issued_for_others(&tx, member, now)?;
+                }
                 GrantOutcome::RoleChanged
             }
         };
@@ -2689,6 +2832,8 @@ impl Database {
         audit::record(&tx, &Audit { actor, member: Some(member), identity, ..Audit::new(action::IDENTITY_ACCESS_REMOVED) }, now)?;
         // An administrator may still use it, so only a member who no longer may loses anything.
         let (connections, tokens) = if may_use_identity(&tx, member, identity)? { (0, 0) } else { revoke_identity_access(&tx, member, identity, now)? };
+        // A lead whose grant is removed no longer manages the department's connections.
+        revoke_issued_for_others(&tx, member, now)?;
         tx.commit()?;
         Ok(RemoveGrantOutcome::Removed { connections, tokens })
     }

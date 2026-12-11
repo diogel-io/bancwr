@@ -374,9 +374,9 @@ Audit actions, each recorded in the same transaction as the change:
 | `action` | When | `detail` |
 |----------|------|----------|
 | `token_issued` | An administrator issues a connection token | `perms=…;expires_at=…`, then `;connection_lifetime_hours=…` when it has one, and `;rate_per_minute=…;rate_burst=…` when its rate limit is not the default (#101) |
-| `token_revoked` | A token is revoked, or ends with its member's removal, demotion or a restore, or their grant of its identity being removed (#103), or is used up by a `connect` that was refused (no actor; the app's key in `client_pubkey`) | `reason=revoked`, `member_removed`, `role_changed`, `restored`, `access_removed` or `identity_retired` (#146); for a refused `connect`, `reason=connect_refused;refusal=…`: `other_identity`, `member_removed`, `member_cannot_sign`, `no_identity_access` or `nothing_grantable` |
+| `token_revoked` | A token is revoked, or ends with its member's removal, demotion or a restore, or their grant of its identity being removed (#103), or is used up by a `connect` that was refused (no actor; the app's key in `client_pubkey`) | `reason=revoked`, `member_removed`, `role_changed`, `restored`, `access_removed`, `identity_retired` (#146) or `issuer_lost_access` (then `;issued_by=…`); for a refused `connect`, `reason=connect_refused;refusal=…`: `other_identity`, `member_removed`, `member_cannot_sign`, `no_identity_access` or `nothing_grantable` |
 | `connection_created` | An app connects with a token | `perms=…`, then `;expires_at=…` when it has a lifetime |
-| `connection_revoked` | A connection ends | `reason=revoked`, `logout`, `replaced`, `member_removed`, `role_changed`, `restored`, `expired`, `access_removed` (#103) or `identity_retired` (#146) |
+| `connection_revoked` | A connection ends | `reason=revoked`, `logout`, `replaced`, `member_removed`, `role_changed`, `restored`, `expired`, `access_removed` (#103), `identity_retired` (#146) or `issuer_lost_access` (then `;issued_by=…`) |
 | `member_added`, `member_removed` | Team changes, by an administrator, or a lead registering a signer (#147) | `role=…`, then `;departments=…` when they join departments as they are added |
 | `member_role_changed` | An administrator changes a role (#99), or the `BANCWR_ADMIN_PUBKEY` bootstrap promotes | `from=…;to=…` |
 | `relays_changed` | An administrator saves the bunker relays | `relays=…` |
@@ -539,11 +539,19 @@ connection isn't recorded: the bunker refuses it whatever it asks, and a repeate
 its token used up. So nobody without a connection can add to the table.
 
 Entries are kept for the largest window any setting allows (60 minutes) plus the 5 minutes, so a
-restart with a larger window still finds them, and pruned hourly. At most 200,000 are kept, and at
-most 40,000 for one app, which is more than an app at the highest rate limit (600 a minute) sends
-in 65 minutes. At either limit, entries no window accepts any more are dropped first; if that
-isn't enough, the request is ignored and logged, rather than forgetting one that could then be
-replayed.
+restart with a larger window still finds them, and pruned hourly.
+
+One app's requests are recorded no faster than the highest rate limit a connection can have (600 a
+minute, with a burst of 100), whatever the method and whatever the connection's own limit. A
+request beyond that is ignored and logged before it is recorded, so a later copy is tried again. A
+copy of a request already handled costs nothing. At most 40,000 entries are kept for one app, which
+is more than that rate allows in 65 minutes.
+
+About 200,000 are kept in all. Once that many are, an app's request is ignored and logged only
+while that app holds an equal share of them or more, counted over the apps that hold any. An app
+that has sent little is still answered, and the table grows past 200,000 only by what such apps
+send. At either limit, entries no window accepts any more are dropped first. An entry inside the
+window is never forgotten, because its request could then be replayed.
 
 ### Connecting an app (#53)
 Turning NIP-46 on connects nothing by itself: an app connects only with a **connection token** an
@@ -610,7 +618,14 @@ that is never used to decide anything. A connection ends when the app sends `log
 administrator (any but one on another member's own key, #138) or the member it was made for
 (their own) revokes it
 (`DELETE /api/bunker/connections/:id`; another member's is a 404, and `revoked_by` records who),
-or its member is removed (`member_removed`). A request from a connection whose member's stored role
+or its member is removed (`member_removed`). A connection or unused token that one member issued
+for another also ends when the issuer may no longer manage connections for its identity
+(`issuer_lost_access`): they are removed from the vault, made a signer from an administrator, or
+lose their lead of its department. One an administrator issued in a department they still lead
+stays. Upgrading applies this once to what is already there (migration 24): a connection or
+unused token whose issuer was removed or lost that role earlier ends at the first start, each
+recorded, and the start-up log says how many. The members they were for connect their apps
+again. A request from a connection whose member's stored role
 is not recognised is refused as a removed member's is, and a token issued for one does not connect.
 Connections revoked by a role change before #143 keep their reason, `role_changed`.
 
