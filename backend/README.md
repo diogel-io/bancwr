@@ -168,15 +168,20 @@ none. `required` is the default, and needs `BANCWR_CONSOLE_URL`; the bunker refu
 it. `off` is only for an older console run apart from the bunker during an upgrade: the routes below
 then answer `404 {"error":"member_proof_off"}` and the signature decides alone, as before 0.2.0.
 
-1. `POST /api/bunker/auth/challenge`, as `service`: `{"challenge": "<64 hex>"}`, single use, for
-   300 s. At most 1,000 wait at once; past that, 429 `too_many_challenges`.
+1. `POST /api/bunker/auth/challenge`, as `service`: `{"challenge": "<112 hex>"}`, for 300 s. The
+   bunker stores nothing for it: the challenge carries its expiry and a MAC under a key the bunker
+   makes when it starts, so any number can be asked for. A restart makes every earlier one unknown.
 2. The member signs their NIP-98 sign-in (kind 27235) as for the console, with the bunker's
    challenge in the body's `proofs` array, so the event's `payload` tag covers it.
 3. `POST /api/bunker/auth/proof`, as `service`, with `{"authorization": "Nostr <base64 event>",
    "body": "<the exact body signed>"}`. The bunker checks the event as the console does, with
-   `BANCWR_CONSOLE_URL` + `/api/auth/login` as its `u`, and uses up every challenge of its own in
-   `proofs`, whether or not the rest passes. It answers `{"session", "expires_at", "pubkey",
-   "role"}`; 401 with the reason (`malformed_authorization`, `wrong_kind`, `bad_signature`,
+   `BANCWR_CONSOLE_URL` + `/api/auth/login` as its `u`, and needs a live challenge of its own in
+   `proofs` (the first 64 are read) that has started no session. A sign-in that starts a session
+   uses its challenges up, so each starts one session at most; one that is refused uses none up.
+   Sent again unchanged it is refused again, unless what refused it has changed meanwhile: a key
+   registered in the team inside the event's 120 s, for instance, can then be given its session. The bunker remembers used challenges until they
+   expire, at most 10,000; past that, 429 `too_many_sign_ins`. It answers `{"session",
+   "expires_at", "pubkey", "role"}`; 401 with the reason (`malformed_authorization`, `wrong_kind`, `bad_signature`,
    `stale_event`, `wrong_url`, `wrong_method`, `payload_mismatch`, `expired_challenge`,
    `unknown_challenge`); 403 `{"error":"forbidden","reason":"bunker_key"}` for one of the bunker's
    own identities; 403 `not_registered` for a key not in its team.

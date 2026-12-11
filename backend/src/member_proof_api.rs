@@ -16,7 +16,7 @@ use serde_json::{json, Value};
 use tracing::{error, info};
 
 use crate::db::Database;
-use crate::member_proof::{MemberProof, SESSION_HEADER};
+use crate::member_proof::{MemberProof, ProofError, RedeemError, SESSION_HEADER};
 use crate::registry::npub;
 use crate::server::LockedState;
 use crate::state::AppState;
@@ -42,10 +42,7 @@ fn now() -> i64 {
 
 fn challenge_for(proof: Option<&Arc<MemberProof>>) -> ApiResult {
     let proof = proof.ok_or_else(not_enabled)?;
-    let challenge = proof
-        .issue_challenge(now())
-        .map_err(|_| refuse(StatusCode::TOO_MANY_REQUESTS, json!({ "error": "too_many_challenges" })))?;
-    Ok(Json(json!({ "challenge": challenge })))
+    Ok(Json(json!({ "challenge": proof.issue_challenge(now()) })))
 }
 
 #[derive(Deserialize)]
@@ -62,9 +59,10 @@ pub struct ProofRequest {
 fn proof_for(proof: Option<&Arc<MemberProof>>, db: &Database, held: &[String], request: ProofRequest) -> ApiResult {
     let proof = proof.ok_or_else(not_enabled)?;
     let now = now();
-    let pubkey = proof
+    let proven = proof
         .verify(&request.authorization, &request.body, now)
         .map_err(|e| refuse(StatusCode::UNAUTHORIZED, json!({ "error": "not_authenticated", "reason": e.reason() })))?;
+    let pubkey = proven.pubkey.clone();
 
     let identities = db.list_identities().map_err(database_error)?;
     if held.contains(&pubkey) || identities.iter().any(|i| i.pubkey == pubkey) {
@@ -74,7 +72,13 @@ fn proof_for(proof: Option<&Arc<MemberProof>>, db: &Database, held: &[String], r
         return Err(refuse(StatusCode::FORBIDDEN, json!({ "error": "not_registered", "npub": npub(&pubkey) })));
     };
 
-    let (session, expires_at) = proof.start_session(&pubkey, now).map_err(database_error)?;
+    // Only now is the challenge used up: a sign-in that starts no session leaves nothing behind.
+    let (session, expires_at) = proof.redeem(&proven, now).map_err(|e| match e {
+        RedeemError::Used => refuse(StatusCode::UNAUTHORIZED, json!({ "error": "not_authenticated", "reason": ProofError::UnknownChallenge.reason() })),
+        RedeemError::Expired => refuse(StatusCode::UNAUTHORIZED, json!({ "error": "not_authenticated", "reason": ProofError::ExpiredChallenge.reason() })),
+        RedeemError::TooManySignIns => refuse(StatusCode::TOO_MANY_REQUESTS, json!({ "error": "too_many_sign_ins" })),
+        RedeemError::Database(e) => database_error(e),
+    })?;
     info!("Started a bunker session for {} from their own sign-in", npub(&pubkey).unwrap_or_default());
     Ok(Json(json!({ "session": session, "expires_at": expires_at, "pubkey": pubkey, "role": member.role })))
 }
@@ -87,8 +91,8 @@ fn logout_for(proof: Option<&Arc<MemberProof>>, headers: &HeaderMap) -> ApiResul
     Ok(Json(json!({ "ended": ended })))
 }
 
-/// POST /api/bunker/auth/challenge: a single-use challenge for the next sign-in, for 300 s.
-/// 429 `too_many_challenges` past `MAX_CHALLENGES` waiting.
+/// POST /api/bunker/auth/challenge: a challenge for the next sign-in, for 300 s. It starts one
+/// session at most, and the bunker stores nothing to issue it.
 pub async fn challenge(State(state): State<AppState>) -> ApiResult {
     challenge_for(state.member_proof.as_ref())
 }
