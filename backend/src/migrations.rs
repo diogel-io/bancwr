@@ -40,6 +40,7 @@ const MIGRATIONS: &[(&str, Migration)] = &[
     ("ask before refusing ungranted requests", nip46_ask_ungranted),
     ("keep members' bunker sessions", member_sessions),
     ("let a member own an identity", owned_identities),
+    ("end what members issued for others and no longer manage", issued_without_authority),
 ];
 
 /// The version a fully migrated database is at.
@@ -698,4 +699,22 @@ fn member_sessions(tx: &Transaction) -> anyhow::Result<()> {
 ///     single-key bunker for everyone else.
 fn owned_identities(tx: &Transaction) -> anyhow::Result<()> {
     add_missing_columns(tx, &[("identities", "owner_pubkey", "TEXT")])
+}
+
+/// 24. A connection or unused token one member issued for another now ends when the issuer may no
+///     longer manage connections for its identity (`db::revoke_issued_for_others`). This applies
+///     that rule once to what is already there: those whose issuer was removed, made a signer
+///     from an administrator, or lost their lead of the department before the rule existed. Each
+///     is revoked as `issuer_lost_access` and recorded, naming its issuer. What a member issued
+///     for themselves, and what a current administrator or lead of the department issued, is
+///     kept. Running it again finds nothing left to end.
+fn issued_without_authority(tx: &Transaction) -> anyhow::Result<()> {
+    let (connections, tokens) = crate::db::revoke_all_issued_without_authority(tx, chrono::Utc::now())?;
+    if connections + tokens > 0 {
+        warn!(
+            "Ended {} connections and {} unused tokens whose issuer no longer manages connections for their identity; the members they were for can connect their apps again",
+            connections, tokens
+        );
+    }
+    Ok(())
 }

@@ -662,7 +662,7 @@ pub const ISSUER_LOST_ACCESS_REASON: &str = "issuer_lost_access";
 /// department (`may_lead`), so this runs wherever either can end: removal, a role change, and a
 /// lead grant removed or made a member's. What `issuer` issued for themselves follows their own
 /// access and is left to the caller. Returns how many connections and tokens it revoked.
-fn revoke_issued_for_others(conn: &Connection, issuer: &str, now: DateTime<Utc>) -> rusqlite::Result<(usize, usize)> {
+pub(crate) fn revoke_issued_for_others(conn: &Connection, issuer: &str, now: DateTime<Utc>) -> rusqlite::Result<(usize, usize)> {
     if issuer.is_empty() {
         return Ok((0, 0));
     }
@@ -722,6 +722,30 @@ fn revoke_issued_for_others(conn: &Connection, issuer: &str, now: DateTime<Utc>)
         )?;
     }
     Ok((connections.len(), tokens.len()))
+}
+
+/// `revoke_issued_for_others` for every member key that issued an active connection or unused
+/// token for someone else, inside the caller's transaction: what a migration runs once, for
+/// issuers removed or demoted before that rule existed. An issuer that is not a key (empty, from a
+/// bunker run without enforcement) is left alone. Returns how many connections and tokens it
+/// revoked.
+pub(crate) fn revoke_all_issued_without_authority(conn: &Connection, now: DateTime<Utc>) -> rusqlite::Result<(usize, usize)> {
+    let issuers: Vec<String> = {
+        let mut stmt = conn.prepare(
+            "SELECT DISTINCT t.issued_by FROM nip46_tokens t
+             WHERE t.issued_by != t.for_pubkey AND length(t.issued_by) = 64 AND t.issued_by NOT GLOB '*[^0-9a-f]*'
+               AND ((t.revoked_at IS NULL AND t.used_at IS NULL)
+                    OR EXISTS(SELECT 1 FROM nip46_connections c WHERE c.token_id = t.id AND c.revoked_at IS NULL))",
+        )?;
+        let rows = stmt.query_map([], |row| row.get(0))?;
+        rows.collect::<Result<_, _>>()?
+    };
+    let mut revoked = (0, 0);
+    for issuer in &issuers {
+        let (connections, tokens) = revoke_issued_for_others(conn, issuer, now)?;
+        revoked = (revoked.0 + connections, revoked.1 + tokens);
+    }
+    Ok(revoked)
 }
 
 fn team_member_from_row(

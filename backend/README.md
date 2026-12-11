@@ -610,7 +610,10 @@ or its member is removed (`member_removed`). A connection or unused token that o
 for another also ends when the issuer may no longer manage connections for its identity
 (`issuer_lost_access`): they are removed from the vault, made a signer from an administrator, or
 lose their lead of its department. One an administrator issued in a department they still lead
-stays. A request from a connection whose member's stored role
+stays. Upgrading applies this once to what is already there (migration 24): a connection or
+unused token whose issuer was removed or lost that role earlier ends at the first start, each
+recorded, and the start-up log says how many. The members they were for connect their apps
+again. A request from a connection whose member's stored role
 is not recognised is refused as a removed member's is, and a token issued for one does not connect.
 Connections revoked by a role change before #143 keep their reason, `role_changed`.
 
