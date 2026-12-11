@@ -120,6 +120,7 @@ const REASONS: Record<string, string> = {
   restored: 'The bunker was restored from a backup',
   expired: 'Its time limit ran out',
   identity_retired: 'The identity it signed as was retired',
+  issuer_lost_access: 'The member who issued it can no longer manage connections for this identity',
   connect_undelivered: 'None of the app\'s relays took the bunker\'s answer'
 }
 

@@ -370,9 +370,9 @@ Audit actions, each recorded in the same transaction as the change:
 | `action` | When | `detail` |
 |----------|------|----------|
 | `token_issued` | An administrator issues a connection token | `perms=…;expires_at=…`, then `;connection_lifetime_hours=…` when it has one, and `;rate_per_minute=…;rate_burst=…` when its rate limit is not the default (#101) |
-| `token_revoked` | A token is revoked, or ends with its member's removal, demotion or a restore, or their grant of its identity being removed (#103), or is used up by a `connect` that was refused (no actor; the app's key in `client_pubkey`) | `reason=revoked`, `member_removed`, `role_changed`, `restored`, `access_removed` or `identity_retired` (#146); for a refused `connect`, `reason=connect_refused;refusal=…`: `other_identity`, `member_removed`, `member_cannot_sign`, `no_identity_access` or `nothing_grantable` |
+| `token_revoked` | A token is revoked, or ends with its member's removal, demotion or a restore, or their grant of its identity being removed (#103), or is used up by a `connect` that was refused (no actor; the app's key in `client_pubkey`) | `reason=revoked`, `member_removed`, `role_changed`, `restored`, `access_removed`, `identity_retired` (#146) or `issuer_lost_access` (then `;issued_by=…`); for a refused `connect`, `reason=connect_refused;refusal=…`: `other_identity`, `member_removed`, `member_cannot_sign`, `no_identity_access` or `nothing_grantable` |
 | `connection_created` | An app connects with a token | `perms=…`, then `;expires_at=…` when it has a lifetime |
-| `connection_revoked` | A connection ends | `reason=revoked`, `logout`, `replaced`, `member_removed`, `role_changed`, `restored`, `expired`, `access_removed` (#103) or `identity_retired` (#146) |
+| `connection_revoked` | A connection ends | `reason=revoked`, `logout`, `replaced`, `member_removed`, `role_changed`, `restored`, `expired`, `access_removed` (#103), `identity_retired` (#146) or `issuer_lost_access` (then `;issued_by=…`) |
 | `member_added`, `member_removed` | Team changes, by an administrator, or a lead registering a signer (#147) | `role=…`, then `;departments=…` when they join departments as they are added |
 | `member_role_changed` | An administrator changes a role (#99), or the `BANCWR_ADMIN_PUBKEY` bootstrap promotes | `from=…;to=…` |
 | `relays_changed` | An administrator saves the bunker relays | `relays=…` |
@@ -606,7 +606,11 @@ that is never used to decide anything. A connection ends when the app sends `log
 administrator (any but one on another member's own key, #138) or the member it was made for
 (their own) revokes it
 (`DELETE /api/bunker/connections/:id`; another member's is a 404, and `revoked_by` records who),
-or its member is removed (`member_removed`). A request from a connection whose member's stored role
+or its member is removed (`member_removed`). A connection or unused token that one member issued
+for another also ends when the issuer may no longer manage connections for its identity
+(`issuer_lost_access`): they are removed from the vault, made a signer from an administrator, or
+lose their lead of its department. One an administrator issued in a department they still lead
+stays. A request from a connection whose member's stored role
 is not recognised is refused as a removed member's is, and a token issued for one does not connect.
 Connections revoked by a role change before #143 keep their reason, `role_changed`.
 
