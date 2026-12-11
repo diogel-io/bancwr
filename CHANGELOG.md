@@ -1,5 +1,26 @@
 # Changelog
 
+## [0.2.1](https://github.com/diogel-io/bancwr/compare/v0.2.0...v0.2.1) (2026-12-11)
+
+
+### Bug Fixes
+
+* **backend:** apply the issuer rule once to connections already there ([1836da6](https://github.com/diogel-io/bancwr/commit/1836da63cea5d260161b980428dbf7698f54f568))
+* **backend:** end what a member issued for others when they stop managing it ([20abc98](https://github.com/diogel-io/bancwr/commit/20abc981d9ef92f4714c5b15f21720359f29f915))
+* **backend:** end what a member issued for others when they stop managing it ([2318685](https://github.com/diogel-io/bancwr/commit/2318685914a78c357fcddf09cba301293d366c9a))
+* **backend:** issue member-proof challenges without storing them ([30dbaf1](https://github.com/diogel-io/bancwr/commit/30dbaf137ed12f985fb3d1abbb9f25a99a9e5e2a))
+* **backend:** issue member-proof challenges without storing them ([699d3f9](https://github.com/diogel-io/bancwr/commit/699d3f9bc69b25b24919c77f36e9d6e197cc7f60))
+* **backend:** limit how fast one app's requests are recorded as handled ([eff42cd](https://github.com/diogel-io/bancwr/commit/eff42cd17a9c7278bdfb18f6a5b65951b7571106))
+* **backend:** limit how fast one app's requests are recorded as handled ([23af13a](https://github.com/diogel-io/bancwr/commit/23af13a1f23f1089f83d44aee24cc260df9172c6))
+* **backend:** tighten member-proof redemption after review ([aadea95](https://github.com/diogel-io/bancwr/commit/aadea9557fc93f8e4718c93b9ed004f63f25a82f))
+* **bunker:** count remembered sign-in events to the same limit ([e23e89b](https://github.com/diogel-io/bancwr/commit/e23e89ba8956c89f829bab1f766212ea5b602562))
+* **bunker:** let one signed sign-in start one session ([bcce2db](https://github.com/diogel-io/bancwr/commit/bcce2dbc544f6ba9b8285b737f3f8f7210db340c))
+* **bunker:** let one signed sign-in start one session ([de9ce63](https://github.com/diogel-io/bancwr/commit/de9ce63d766e2e7f618677b36c8739abb3f4a1c5))
+* **bunker:** tighten sign-in challenge use and the per-app claim limit ([ecf0bd6](https://github.com/diogel-io/bancwr/commit/ecf0bd64d943fca640b5b1caefc4d8ef11fa5104))
+* **bunker:** tighten sign-in challenge use and the per-app claim limit ([8a90cda](https://github.com/diogel-io/bancwr/commit/8a90cdae153175b1eced7a5cba93e35e3b803906))
+* **connections:** check the issuer again when a connection is stored ([458c9bf](https://github.com/diogel-io/bancwr/commit/458c9bf8468d737aac8869eb223b6c19fc466dad))
+* **connections:** check the issuer again when a connection is stored ([de93e97](https://github.com/diogel-io/bancwr/commit/de93e97db1acb4aa5da1e45b568269f2091cd6a0))
+
 ## [0.2.0](https://github.com/diogel-io/bancwr/compare/v0.1.1...v0.2.0) (2026-12-10)
 
 

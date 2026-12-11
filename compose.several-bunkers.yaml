@@ -20,7 +20,7 @@ services:
         - bancwr_proxy_secret
 
     bunker-root:
-      image: ghcr.io/diogel-io/bancwr-diogel-backend:0.2.0 # x-release-please-version
+      image: ghcr.io/diogel-io/bancwr-diogel-backend:0.2.1 # x-release-please-version
       container_name: bancwr-bunker-root
       restart: unless-stopped
       healthcheck:
