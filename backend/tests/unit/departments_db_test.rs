@@ -358,3 +358,72 @@ fn a_department_and_its_access_mode_are_read_together() {
     assert!(matter);
     assert_eq!(grants.len(), 2, "the backfilled members with it: {:?}", grants);
 }
+
+/// Tries to store a token `issuer` issues for `member` that signs as `identity`: whether it was
+/// stored, and whether a refusal was the issuer's lost authority.
+fn issue(db: &Database, issuer: &str, member: &str, identity: Option<&str>) -> Result<(), bool> {
+    use bunker::db::{IssuerLostAuthority, TokenOptions};
+    let now = Utc::now();
+    let options = TokenOptions { identity_pubkey: identity.map(str::to_string), ..TokenOptions::default() };
+    db.create_nip46_token_with(&hex(), member, issuer, "x", &["sign_event:1".to_string()], now, now + chrono::Duration::hours(1), options)
+        .map(|_| ())
+        .map_err(|e| e.is::<IssuerLostAuthority>())
+}
+
+/// As `issue`, for a `nostrconnect://` connection `maker` makes for `member`.
+fn connect(db: &Database, maker: &str, member: &str, identity: Option<&str>) -> Result<(), bunker::db::NostrConnectRefusal> {
+    use bunker::db::{ClientMetadata, NostrConnectGrant, TokenOptions};
+    let (client, secret_hash, perms) = (hex(), hex(), ["sign_event:1".to_string()]);
+    let grant = NostrConnectGrant {
+        for_pubkey: member,
+        made_by: maker,
+        client_pubkey: &client,
+        perms: &perms,
+        options: TokenOptions { identity_pubkey: identity.map(str::to_string), ..TokenOptions::default() },
+        metadata: ClientMetadata::default(),
+        relays: &["wss://relay.example.com".to_string()],
+        secret_hash: &secret_hash,
+    };
+    db.create_nostrconnect_connection(&grant, Utc::now()).unwrap().map(|_| ())
+}
+
+#[test]
+fn nothing_is_stored_for_another_member_once_its_issuer_stopped_managing_the_identity() {
+    use bunker::db::NostrConnectRefusal;
+    let (db, admin, sam) = bunker();
+    let sales = add(&db, "Sales");
+    let (lead, second) = (hex(), hex());
+    db.add_team_member("Pam", &lead, Role::Signer).unwrap();
+    db.add_team_member("Ada", &second, Role::Administrator).unwrap();
+    let now = Utc::now();
+    db.grant_identity_as(Some(&sales), &lead, DepartmentRole::Lead, None, now).unwrap();
+    db.grant_identity(Some(&sales), &sam, None, now).unwrap();
+
+    // While they manage it, a lead and an administrator each store one for Sam.
+    for issuer in [&lead, &second] {
+        assert_eq!(issue(&db, issuer, &sam, Some(&sales)), Ok(()));
+        assert_eq!(connect(&db, issuer, &sam, Some(&sales)), Ok(()));
+    }
+    // A lead manages their department only: not the primary's.
+    assert_eq!(issue(&db, &lead, &sam, None), Err(true));
+
+    // The lead is made a member, and the administrator a signer, as if between a route's check
+    // and its write: the write itself now refuses.
+    db.grant_identity_as(Some(&sales), &lead, DepartmentRole::Member, None, now).unwrap();
+    db.change_member_role(&second, Role::Signer).unwrap();
+    for issuer in [&lead, &second] {
+        assert_eq!(issue(&db, issuer, &sam, Some(&sales)), Err(true), "a token");
+        assert_eq!(connect(&db, issuer, &sam, Some(&sales)), Err(NostrConnectRefusal::MakerLostAuthority), "a nostrconnect:// connection");
+    }
+    // For themselves they still may, and so may a remaining administrator for anyone.
+    assert_eq!(issue(&db, &lead, &lead, Some(&sales)), Ok(()));
+    assert_eq!(connect(&db, &lead, &lead, Some(&sales)), Ok(()));
+    assert_eq!(issue(&db, &admin, &sam, Some(&sales)), Ok(()));
+
+    // Someone removed from the vault stores nothing for anyone else.
+    let removed = db.find_member_by_pubkey(&second).unwrap().unwrap();
+    db.remove_team_member(removed.id).unwrap();
+    assert_eq!(issue(&db, &second, &sam, Some(&sales)), Err(true));
+    // An issuer that is not a key, from a bunker run without enforcement, is not checked.
+    assert_eq!(issue(&db, "", &sam, Some(&sales)), Ok(()));
+}

@@ -50,6 +50,11 @@ pub(crate) fn api_error(status: StatusCode, error: &str, message: &str) -> ApiEr
     (status, Json(json!({ "error": error, "message": message })))
 }
 
+/// The caller stopped managing the identity's connections between the check and the write.
+fn lost_authority() -> ApiError {
+    api_error(StatusCode::FORBIDDEN, "forbidden_member", "You can only issue connections for yourself.")
+}
+
 pub(crate) fn database_error(e: anyhow::Error) -> ApiError {
     error!("Database error in the connection routes: {}", e);
     api_error(StatusCode::INTERNAL_SERVER_ERROR, "database_error", "Database error")
@@ -366,7 +371,7 @@ async fn issue(state: AppState, caller_pubkey: String, administrator: bool, requ
                 ask_ungranted,
             },
         )
-        .map_err(database_error)?;
+        .map_err(|e| if e.is::<crate::db::IssuerLostAuthority>() { lost_authority() } else { database_error(e) })?;
 
     // The remote signer an app talks to is the identity's own key.
     let bunker = match state.keyring.signer(identity.as_deref()).await {
@@ -878,6 +883,7 @@ pub async fn connect_nostrconnect(
         Err(NostrConnectRefusal::NoIdentityAccess) => {
             return Err(api_error(StatusCode::BAD_REQUEST, "no_identity_access", "That member may not sign as this identity. Grant it on their team page first."))
         }
+        Err(NostrConnectRefusal::MakerLostAuthority) => return Err(lost_authority()),
     };
 
     // Listen on the app's relays before answering: it asks for switch_relays straight away.
