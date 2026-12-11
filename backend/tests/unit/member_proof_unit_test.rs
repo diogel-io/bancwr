@@ -2,7 +2,7 @@
 use std::sync::Arc;
 
 use bunker::db::{Database, MAX_MEMBER_SESSIONS};
-use bunker::member_proof::{sha256_hex, MemberProof, ProofError, CHALLENGE_TTL_SECONDS, MAX_CHALLENGES, SESSION_SECONDS};
+use bunker::member_proof::{sha256_hex, MemberProof, ProofError, RedeemError, CHALLENGE_TTL_SECONDS, MAX_PROOFS_CHECKED, MAX_USED_CHALLENGES, SESSION_SECONDS};
 use chrono::Utc;
 use nostr::base64::Engine as _;
 use nostr::prelude::*;
@@ -38,7 +38,7 @@ fn a_restart_keeps_the_sessions_but_not_the_challenges() {
     let first = MemberProof::new(CONSOLE, Arc::new(Database::new(&path).unwrap()));
     let (token, expires_at) = first.start_session(PUBKEY, now).unwrap();
     assert_eq!(expires_at, now + SESSION_SECONDS);
-    let challenge = first.issue_challenge(now).unwrap();
+    let challenge = first.issue_challenge(now);
     drop(first);
 
     let second = MemberProof::new(CONSOLE, Arc::new(Database::new(&path).unwrap()));
@@ -110,46 +110,129 @@ fn a_restore_ends_every_session() {
 }
 
 #[test]
-fn challenges_are_capped_until_some_expire() {
+fn asking_for_challenges_fills_nothing_and_each_one_still_starts_a_session() {
     let proof = proof();
+    let keys = Keys::generate();
     let now = Utc::now().timestamp();
-    for _ in 0..MAX_CHALLENGES {
-        proof.issue_challenge(now).unwrap();
+    let first = proof.issue_challenge(now);
+    // Far more than were ever kept waiting at once.
+    let mut seen = std::collections::HashSet::new();
+    for _ in 0..5_000 {
+        assert!(seen.insert(proof.issue_challenge(now)), "every challenge differs");
     }
-    assert!(proof.issue_challenge(now).is_err());
-    assert!(proof.issue_challenge(now + CHALLENGE_TTL_SECONDS + 1).is_ok());
+    let last = proof.issue_challenge(now);
+
+    for challenge in [&first, &last] {
+        let (authorization, body) = sign_in(&keys, &[challenge]);
+        let proven = proof.verify(&authorization, &body, now).unwrap();
+        assert_eq!(proven.pubkey, keys.public_key().to_hex());
+        proof.redeem(&proven, now).unwrap();
+    }
 }
 
 #[test]
-fn an_expired_challenge_is_named_and_still_used_up() {
+fn only_a_challenge_this_bunker_issued_unaltered_is_accepted() {
+    let proof = proof();
+    let keys = Keys::generate();
+    let now = Utc::now().timestamp();
+    let challenge = proof.issue_challenge(now);
+
+    // Altered anywhere: a later expiry, another nonce, another MAC.
+    for at in [0, 15, 16, 47, 48, challenge.len() - 1] {
+        let mut altered = challenge.clone().into_bytes();
+        altered[at] = if altered[at] == b'0' { b'1' } else { b'0' };
+        let altered = String::from_utf8(altered).unwrap();
+        let (authorization, body) = sign_in(&keys, &[&altered]);
+        assert_eq!(proof.verify(&authorization, &body, now), Err(ProofError::UnknownChallenge), "altered at {at}");
+    }
+    // Another bunker's, and things that are no challenge at all.
+    let theirs = MemberProof::new(CONSOLE, Arc::new(Database::new(":memory:").unwrap())).issue_challenge(now);
+    for other in [theirs.as_str(), "", "0", &"0".repeat(64), &"0".repeat(112), &challenge.to_uppercase(), &format!("{challenge}00")] {
+        let (authorization, body) = sign_in(&keys, &[other]);
+        assert_eq!(proof.verify(&authorization, &body, now), Err(ProofError::UnknownChallenge), "{other}");
+    }
+    // Past the proofs that are checked, a good one is not found.
+    let mut many: Vec<&str> = vec!["x"; MAX_PROOFS_CHECKED];
+    many.push(&challenge);
+    let (authorization, body) = sign_in(&keys, &many);
+    assert_eq!(proof.verify(&authorization, &body, now), Err(ProofError::UnknownChallenge));
+
+    let (authorization, body) = sign_in(&keys, &["someone else's", &challenge]);
+    assert_eq!(proof.verify(&authorization, &body, now).unwrap().pubkey, keys.public_key().to_hex());
+}
+
+#[test]
+fn an_expired_challenge_is_named() {
     let proof = proof();
     let keys = Keys::generate();
     let issued = Utc::now().timestamp() - CHALLENGE_TTL_SECONDS - 60;
-    let challenge = proof.issue_challenge(issued).unwrap();
+    let challenge = proof.issue_challenge(issued);
     let (authorization, body) = sign_in(&keys, &[&challenge]);
     let now = Utc::now().timestamp();
     assert_eq!(proof.verify(&authorization, &body, now), Err(ProofError::ExpiredChallenge));
-    assert_eq!(proof.verify(&authorization, &body, now), Err(ProofError::UnknownChallenge));
+    // On its last second it is still live.
+    let last = proof.issue_challenge(now - CHALLENGE_TTL_SECONDS);
+    let (authorization, body) = sign_in(&keys, &[&last]);
+    assert!(proof.verify(&authorization, &body, now).is_ok());
+}
 
-    // A challenge is used up even when the rest of the sign-in fails.
-    let challenge = proof.issue_challenge(now).unwrap();
+#[test]
+fn a_challenge_starts_one_session_and_a_sign_in_that_fails_uses_none_up() {
+    let proof = proof();
+    let keys = Keys::generate();
+    let now = Utc::now().timestamp();
+
+    // A sign-in that fails a rule starts nothing, and leaves the challenge for the real one.
+    let challenge = proof.issue_challenge(now);
     let (authorization, _) = sign_in(&keys, &[&challenge]);
     let tampered = json!({ "challenge": "x", "proofs": [challenge] }).to_string();
     assert_eq!(proof.verify(&authorization, &tampered, now), Err(ProofError::PayloadMismatch));
+    // So does one that passes every rule and is never redeemed: its signer was refused.
+    let (authorization, body) = sign_in(&Keys::generate(), &[&challenge]);
+    assert!(proof.verify(&authorization, &body, now).is_ok());
+
+    let (authorization, body) = sign_in(&keys, &[&challenge]);
+    let proven = proof.verify(&authorization, &body, now).unwrap();
+    // The same sign-in checked twice before either is redeemed still starts one session.
+    let twice = proof.verify(&authorization, &body, now).unwrap();
+    proof.redeem(&proven, now).unwrap();
+    assert!(matches!(proof.redeem(&twice, now), Err(RedeemError::Used)));
+
+    // Used: the same sign-in again, or a new one with that challenge, finds it gone.
+    assert_eq!(proof.verify(&authorization, &body, now), Err(ProofError::UnknownChallenge));
     let (authorization, body) = sign_in(&keys, &[&challenge]);
     assert_eq!(proof.verify(&authorization, &body, now), Err(ProofError::UnknownChallenge));
+}
 
-    // And a good one gives the signer's pubkey.
-    let challenge = proof.issue_challenge(now).unwrap();
-    let (authorization, body) = sign_in(&keys, &["someone else's", &challenge]);
-    assert_eq!(proof.verify(&authorization, &body, now).unwrap(), keys.public_key().to_hex());
+#[test]
+fn used_challenges_are_remembered_only_until_they_expire_and_never_past_the_most() {
+    let db = Arc::new(Database::new(":memory:").unwrap());
+    let proof = MemberProof::new(CONSOLE, db.clone());
+    let keys = Keys::generate();
+    let now = Utc::now().timestamp();
+    // One sign-in may carry several of this bunker's challenges; each is used.
+    let batch = |at: i64| -> bunker::member_proof::Proven {
+        let challenges: Vec<String> = (0..MAX_PROOFS_CHECKED).map(|_| proof.issue_challenge(at)).collect();
+        let (authorization, body) = sign_in(&keys, &challenges.iter().map(String::as_str).collect::<Vec<_>>());
+        proof.verify(&authorization, &body, now).unwrap()
+    };
+    for _ in 0..MAX_USED_CHALLENGES / MAX_PROOFS_CHECKED {
+        proof.redeem(&batch(now), now).unwrap();
+    }
+    assert!(matches!(proof.redeem(&batch(now), now), Err(RedeemError::TooManySignIns)));
+    // Once those have expired, they are forgotten and there is room again.
+    let later = now + CHALLENGE_TTL_SECONDS + 1;
+    let challenge = proof.issue_challenge(later);
+    let (authorization, body) = sign_in(&keys, &[&challenge]);
+    let proven = proof.verify(&authorization, &body, now).unwrap();
+    proof.redeem(&proven, later).unwrap();
 }
 
 #[test]
 fn a_stale_sign_in_is_refused() {
     let proof = proof();
     let keys = Keys::generate();
-    let challenge = proof.issue_challenge(Utc::now().timestamp()).unwrap();
+    let challenge = proof.issue_challenge(Utc::now().timestamp());
     let (authorization, body) = sign_in(&keys, &[&challenge]);
     assert_eq!(proof.verify(&authorization, &body, Utc::now().timestamp() + 200), Err(ProofError::Stale));
 }

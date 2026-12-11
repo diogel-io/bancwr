@@ -7,23 +7,29 @@
 //! this bunker started itself, after checking the member's NIP-98 sign-in event:
 //!
 //! 1. Before sign-in the console asks the bunker for a challenge (`POST /api/bunker/auth/challenge`,
-//!    as the service identity). Each is single use and lasts 300 s, as the console's own does.
+//!    as the service identity). Each lasts 300 s, as the console's own does, and starts one
+//!    session at most. The bunker stores nothing to issue one: a challenge carries its own expiry
+//!    and a MAC under a key this process made at start, so asking for challenges, which needs no
+//!    sign-in at the console, can't fill anything.
 //! 2. The member signs one NIP-98 event, as today. Its body carries the console's challenge and
 //!    every bunker's (`{"challenge": …, "proofs": [ … ]}`), and its `payload` tag is that body's
 //!    SHA-256, so one signature covers every bunker.
 //! 3. The console passes the `Authorization` header and the exact body to the bunker
 //!    (`POST /api/bunker/auth/proof`). The bunker checks the event as the console does (the session
 //!    ADR's rules 2 to 8: kind, signature, time, `u`, `method`, `payload`), with
-//!    `BANCWR_CONSOLE_URL` + `/api/auth/login` as the `u` it requires, consumes its own challenge
-//!    from the body (rule 9), refuses its own identities (rule 10) and keys not in its team
-//!    (rule 11), and returns a random session token.
+//!    `BANCWR_CONSOLE_URL` + `/api/auth/login` as the `u` it requires, requires a live challenge
+//!    of its own in the body that has started no session (rule 9), refuses its own identities
+//!    (rule 10) and keys not in its team (rule 11), marks the challenge used, and returns a random
+//!    session token. Only a sign-in that starts a session uses a challenge up: one that fails
+//!    starts none however often it is sent, so there is nothing of it to replay, and only members
+//!    can add to what the bunker remembers.
 //! 4. The console sends that token with each request it proxies for the member
 //!    (`x-bancwr-member-session`). The bunker accepts the member identity only when the token is
 //!    live and was started for that same pubkey (`proxy_auth::guard`).
 //!
 //! Sessions are kept in the database as the SHA-256 of the token, never the token, for 12 hours,
-//! so a restart doesn't sign members out. Challenges are kept in memory: a restart only fails a
-//! sign-in that is under way, which the member repeats.
+//! so a restart doesn't sign members out. The challenge key and the used challenges are kept in
+//! memory: a restart only fails a sign-in that is under way, which the member repeats.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -31,7 +37,7 @@ use std::sync::{Arc, Mutex};
 use chacha20poly1305::aead::rand_core::RngCore;
 use chacha20poly1305::aead::OsRng;
 use nostr::base64::Engine as _;
-use nostr::hashes::{sha256, Hash};
+use nostr::hashes::{hmac, sha256, Hash, HashEngine};
 use nostr::{Event, JsonUtil};
 
 use crate::db::Database;
@@ -48,12 +54,34 @@ pub const CREATED_AT_FUTURE_SECONDS: i64 = 30;
 /// As the console's own session: 12 hours, on every bunker, the root bunker's included (the
 /// several-bunkers ADR, decided by the owner 2026-11-26).
 pub const SESSION_SECONDS: i64 = 12 * 60 * 60;
-/// The most challenges waiting at once. Far above what sign-ins in 5 minutes need; past it a
-/// challenge is refused rather than an older one dropped, so a flood can't cancel a sign-in under way.
-pub const MAX_CHALLENGES: usize = 1_000;
+/// The most used challenges remembered at once: one per session started in the last 300 s. Only a
+/// member's own sign-in adds one, and this is far above what members' sign-ins in 5 minutes need.
+/// Past it a sign-in is refused rather than a used challenge forgotten, which could then start a
+/// second session.
+pub const MAX_USED_CHALLENGES: usize = 10_000;
+/// The most `proofs` in a sign-in body that are checked: far more than a console has bunkers.
+pub const MAX_PROOFS_CHECKED: usize = 64;
+
+/// What the challenge MAC covers before the expiry and the nonce, so the key signs nothing else.
+const CHALLENGE_DOMAIN: &[u8] = b"bancwr member-proof challenge v1";
+const EXPIRY_BYTES: usize = 8;
+const NONCE_BYTES: usize = 16;
+const MAC_BYTES: usize = 32;
 
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{:02x}", b)).collect()
+}
+
+fn unhex(text: &str) -> Option<Vec<u8>> {
+    if !text.len().is_multiple_of(2) || !text.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()) {
+        return None;
+    }
+    (0..text.len()).step_by(2).map(|i| u8::from_str_radix(&text[i..i + 2], 16).ok()).collect()
+}
+
+/// Compares in time independent of where the inputs first differ.
+fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
 }
 
 fn random_hex() -> String {
@@ -99,15 +127,32 @@ impl ProofError {
     }
 }
 
-/// Too many challenges are waiting (`MAX_CHALLENGES`).
+/// A sign-in that passed every rule of `MemberProof::verify`, not yet redeemed for a session.
 #[derive(Debug, PartialEq, Eq)]
-pub struct TooManyChallenges;
+pub struct Proven {
+    /// The key that signed it, hex.
+    pub pubkey: String,
+    /// This bunker's live, unused challenges in its body, each with when it expires.
+    challenges: Vec<(String, i64)>,
+}
+
+/// Why `MemberProof::redeem` started no session.
+#[derive(Debug)]
+pub enum RedeemError {
+    /// Another sign-in used the challenge first.
+    Used,
+    /// `MAX_USED_CHALLENGES` are remembered already.
+    TooManySignIns,
+    Database(anyhow::Error),
+}
 
 pub struct MemberProof {
     /// BANCWR_CONSOLE_URL + LOGIN_PATH: the `u` tag every sign-in must name.
     login_url: String,
-    /// Each challenge waiting, with when it expires (Unix seconds).
-    challenges: Mutex<HashMap<String, i64>>,
+    /// The key challenges are authenticated under, made when this process starts and never stored.
+    challenge_key: [u8; 32],
+    /// Each challenge that has started a session, with when it expires (Unix seconds).
+    used: Mutex<HashMap<String, i64>>,
     db: Arc<Database>,
 }
 
@@ -115,27 +160,53 @@ impl MemberProof {
     pub fn new(console_url: &str, db: Arc<Database>) -> Self {
         Self {
             login_url: format!("{}{}", console_url.trim_end_matches('/'), LOGIN_PATH),
-            challenges: Mutex::default(),
+            challenge_key: {
+                let mut key = [0u8; 32];
+                OsRng.fill_bytes(&mut key);
+                key
+            },
+            used: Mutex::default(),
             db,
         }
     }
 
-    /// A new single-use challenge, for 300 s.
-    pub fn issue_challenge(&self, now: i64) -> Result<String, TooManyChallenges> {
-        let mut challenges = self.challenges.lock().unwrap_or_else(|p| p.into_inner());
-        challenges.retain(|_, expires| *expires >= now);
-        if challenges.len() >= MAX_CHALLENGES {
-            return Err(TooManyChallenges);
-        }
-        let challenge = random_hex();
-        challenges.insert(challenge.clone(), now + CHALLENGE_TTL_SECONDS);
-        Ok(challenge)
+    fn challenge_mac(&self, expiry_and_nonce: &[u8]) -> [u8; MAC_BYTES] {
+        let mut engine = hmac::HmacEngine::<sha256::Hash>::new(&self.challenge_key);
+        engine.input(CHALLENGE_DOMAIN);
+        engine.input(expiry_and_nonce);
+        hmac::Hmac::<sha256::Hash>::from_engine(engine).to_byte_array()
     }
 
-    /// The pubkey that signed this sign-in, once every rule passes. Every challenge of this
-    /// bunker's in the body is consumed first, whether or not the rest passes, as the console's
-    /// rule 1 consumes its own, so a challenge is single use whatever else fails.
-    pub fn verify(&self, authorization: &str, body: &str, now: i64) -> Result<String, ProofError> {
+    /// A new challenge, for 300 s: its expiry, a random nonce and a MAC over both, as lowercase
+    /// hex. Nothing is stored for it.
+    pub fn issue_challenge(&self, now: i64) -> String {
+        let mut bytes = Vec::with_capacity(EXPIRY_BYTES + NONCE_BYTES + MAC_BYTES);
+        bytes.extend_from_slice(&(now + CHALLENGE_TTL_SECONDS).to_be_bytes());
+        let mut nonce = [0u8; NONCE_BYTES];
+        OsRng.fill_bytes(&mut nonce);
+        bytes.extend_from_slice(&nonce);
+        let mac = self.challenge_mac(&bytes);
+        bytes.extend_from_slice(&mac);
+        hex(&bytes)
+    }
+
+    /// When a challenge this process issued expires. None for anything else: another bunker's, one
+    /// from before a restart, or one that was altered.
+    fn challenge_expiry(&self, challenge: &str) -> Option<i64> {
+        if challenge.len() != 2 * (EXPIRY_BYTES + NONCE_BYTES + MAC_BYTES) {
+            return None;
+        }
+        let bytes = unhex(challenge)?;
+        let (signed, mac) = bytes.split_at(EXPIRY_BYTES + NONCE_BYTES);
+        if !constant_time_eq(&self.challenge_mac(signed), mac) {
+            return None;
+        }
+        Some(i64::from_be_bytes(signed[..EXPIRY_BYTES].try_into().ok()?))
+    }
+
+    /// The sign-in, once every rule passes: who signed it, and this bunker's live challenges in
+    /// its body that have started no session. Nothing is used up here; `redeem` does that.
+    pub fn verify(&self, authorization: &str, body: &str, now: i64) -> Result<Proven, ProofError> {
         let parsed: Option<serde_json::Value> = serde_json::from_str(body).ok();
         let proofs: Vec<String> = parsed
             .as_ref()
@@ -143,16 +214,14 @@ impl MemberProof {
             .and_then(|p| p.as_array())
             .map(|a| a.iter().filter_map(|p| p.as_str().map(str::to_string)).collect())
             .unwrap_or_default();
-        let (mut live, mut expired) = (false, false);
+        let (mut live, mut expired) = (Vec::new(), false);
         {
-            let mut challenges = self.challenges.lock().unwrap_or_else(|p| p.into_inner());
-            for proof in &proofs {
-                if let Some(expires) = challenges.remove(proof) {
-                    if expires >= now {
-                        live = true;
-                    } else {
-                        expired = true;
-                    }
+            let used = self.used.lock().unwrap_or_else(|p| p.into_inner());
+            for proof in proofs.iter().take(MAX_PROOFS_CHECKED) {
+                match self.challenge_expiry(proof) {
+                    Some(expires) if expires < now => expired = true,
+                    Some(expires) if !used.contains_key(proof) && !live.iter().any(|(c, _)| c == proof) => live.push((proof.clone(), expires)),
+                    _ => {}
                 }
             }
         }
@@ -192,10 +261,31 @@ impl MemberProof {
         if single("payload").as_deref() != Some(sha256_hex(body.as_bytes()).as_str()) {
             return Err(ProofError::PayloadMismatch);
         }
-        if !live {
+        if live.is_empty() {
             return Err(if expired { ProofError::ExpiredChallenge } else { ProofError::UnknownChallenge });
         }
-        Ok(event.pubkey.to_hex())
+        Ok(Proven { pubkey: event.pubkey.to_hex(), challenges: live })
+    }
+
+    /// Starts the one session a proven sign-in may start: marks its challenges used, then starts
+    /// the session. The caller has checked that the signer may have one. Marking and the check
+    /// that none was used already happen together, so the same sign-in sent twice at once starts
+    /// one session.
+    pub fn redeem(&self, proven: &Proven, now: i64) -> Result<(String, i64), RedeemError> {
+        {
+            let mut used = self.used.lock().unwrap_or_else(|p| p.into_inner());
+            used.retain(|_, expires| *expires >= now);
+            if proven.challenges.iter().any(|(challenge, _)| used.contains_key(challenge)) {
+                return Err(RedeemError::Used);
+            }
+            if used.len() + proven.challenges.len() > MAX_USED_CHALLENGES {
+                return Err(RedeemError::TooManySignIns);
+            }
+            for (challenge, expires) in &proven.challenges {
+                used.insert(challenge.clone(), *expires);
+            }
+        }
+        self.start_session(&proven.pubkey, now).map_err(RedeemError::Database)
     }
 
     /// Starts a session for `pubkey`: the token to give the console once, and when it expires.

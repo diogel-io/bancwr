@@ -156,6 +156,35 @@ async fn a_sign_in_starts_a_session_only_once_and_only_as_the_rules_allow() {
 }
 
 #[tokio::test]
+async fn any_number_of_challenges_asked_for_leaves_sign_in_working() {
+    let app = common::spawn_with_member_proof(CONSOLE, &[]).await;
+    let early = challenge(&app).await;
+    for _ in 0..1_500 {
+        let response = app.signed(Method::POST, "/api/bunker/auth/challenge", "service").send().await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+    }
+    // A sign-in under way before them, and one started after, both get their session.
+    let (authorization, body) = sign_in(&app.admin, &[&early], &login_url());
+    assert_eq!(prove(&app, &authorization, &body).await.status(), StatusCode::OK);
+    session(&app, &app.admin).await;
+}
+
+#[tokio::test]
+async fn a_refused_sign_in_leaves_its_challenge_for_one_that_starts_a_session() {
+    let app = common::spawn_with_member_proof(CONSOLE, &[]).await;
+    let c = challenge(&app).await;
+    // A key the team does not hold is refused, and uses nothing up.
+    let (authorization, body) = sign_in(&Keys::generate(), &[&c], &login_url());
+    assert_eq!(prove(&app, &authorization, &body).await.status(), StatusCode::FORBIDDEN);
+    // The member's own sign-in with that challenge starts a session, once.
+    let (authorization, body) = sign_in(&app.admin, &[&c], &login_url());
+    assert_eq!(prove(&app, &authorization, &body).await.status(), StatusCode::OK);
+    let again = prove(&app, &authorization, &body).await;
+    assert_eq!(again.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(reason(again).await, "unknown_challenge");
+}
+
+#[tokio::test]
 async fn signing_out_ends_that_session_only() {
     let app = common::spawn_with_member_proof(CONSOLE, &[]).await;
     let admin = app.admin.public_key().to_hex();
