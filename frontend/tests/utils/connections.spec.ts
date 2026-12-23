@@ -1,11 +1,20 @@
 import { describe, it, expect } from 'vitest'
-import { ENCRYPTION_METHODS, LIFETIMES, connectionEnd, isDecrypt, kindLabel, lifetimeLabel, methodLabel, parseKinds, relativeTime, revokedReason } from '~/utils/connections'
+import { ENCRYPTION_METHODS, KIND_PRESETS, LIFETIMES, connectionEnd, isDecrypt, kindLabel, lifetimeLabel, methodLabel, parseKinds, relativeTime, revokedReason } from '~/utils/connections'
 
 describe('connection display', () => {
   it('names known kinds and shows others as numbers', () => {
     expect(kindLabel(1)).toBe('1 Note')
     expect(kindLabel(0)).toBe('0 Profile')
     expect(kindLabel(31337)).toBe('31337')
+  })
+
+  it('offers long-form posting last, with exactly the kinds and methods it needs (workspace#259)', () => {
+    expect(KIND_PRESETS.map(p => p.label)).toEqual(['Notes and reactions', 'Notes, reactions and reposts', 'Profile only', 'Long-form posting'])
+    const preset = KIND_PRESETS.at(-1)!
+    expect(preset.kinds).toEqual([22242, 24242, 30023, 31234])
+    expect(preset.methods).toEqual(['nip44_encrypt', 'nip44_decrypt'])
+    for (const kind of preset.kinds) expect(preset.description!.join(' ')).toContain(String(kind))
+    expect(kindLabel(31234)).toBe('31234 Private draft')
   })
 
   it('parses custom kinds, deduplicated and sorted, and refuses anything else', () => {

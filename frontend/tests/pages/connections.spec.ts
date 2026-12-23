@@ -136,6 +136,16 @@ async function mount(role: Role) {
   return component
 }
 
+/** Chooses an option of the May sign select, whose options are rendered in the body. */
+async function chooseKinds(component: Awaited<ReturnType<typeof mount>>, text: string) {
+  await component.find('#issue-token-kinds').trigger('click')
+  await flushPromises()
+  const option = [...document.body.querySelectorAll('[role="option"]')].find(o => o.textContent?.includes(text)) as HTMLElement
+  // reka-ui selects an option on pointerup.
+  option.dispatchEvent(new Event('pointerup', { bubbles: true }))
+  await flushPromises()
+}
+
 describe('Connections page', () => {
   afterEach(() => {
     for (const component of mounted) component.unmount()
@@ -366,6 +376,49 @@ describe('Connections page', () => {
     await form.trigger('submit')
     await vi.waitFor(() => expect(component.find('[data-testid="issued-uri"]').exists(), component.text()).toBe(true))
     expect(state.issued).toEqual([{ for_pubkey: me, label: 'Messages app', kinds: [1, 7], methods: ['nip44_encrypt', 'nip44_decrypt'], expires_in_hours: 24 }])
+  })
+
+  it('issues a long-form posting token with exactly its kinds and methods, then starts afresh (workspace#259)', async () => {
+    const component = await mount('administrator')
+    const form = component.find('[data-testid="issue-token"]')
+    await form.find('input[maxlength="100"]').setValue('Obstrlish')
+    // Ticked by hand before, and not one the preset needs.
+    await form.find('[data-method="nip04_decrypt"]').trigger('click')
+    expect(component.find('[data-testid="issue-token-preset-description"]').exists()).toBe(false)
+    await chooseKinds(component, 'Long-form posting')
+
+    const description = component.find('[data-testid="issue-token-preset-description"]').text()
+    expect(description).toContain('31234 saves private drafts')
+    expect(description).toContain('not the bunker\'s')
+    expect(component.find('[data-testid="issue-token-decrypt-warning"]').exists()).toBe(true)
+
+    await form.trigger('submit')
+    await vi.waitFor(() => expect(component.find('[data-testid="issued-uri"]').exists(), component.text()).toBe(true))
+    expect(state.issued).toEqual([{ for_pubkey: me, label: 'Obstrlish', kinds: [22242, 24242, 30023, 31234], methods: ['nip44_encrypt', 'nip44_decrypt'], expires_in_hours: 24 }])
+
+    // The next token starts from the default, not from the preset without its methods.
+    await component.findAll('button').find(b => b.text() === 'Done')!.trigger('click')
+    await flushPromises()
+    expect(component.find('[data-testid="issue-token-preset-description"]').exists()).toBe(false)
+    await component.find('[data-testid="issue-token"] input[maxlength="100"]').setValue('Notes app')
+    await component.find('[data-testid="issue-token"]').trigger('submit')
+    await vi.waitFor(() => expect(state.issued).toHaveLength(2))
+    expect(state.issued[1]).toMatchObject({ kinds: [1, 7], methods: [] })
+  })
+
+  it('clears a preset\'s methods on leaving it, and keeps those ticked by hand between presets without any (workspace#259)', async () => {
+    const component = await mount('administrator')
+    const form = component.find('[data-testid="issue-token"]')
+    await form.find('input[maxlength="100"]').setValue('Profile app')
+    await chooseKinds(component, 'Long-form posting')
+    await chooseKinds(component, 'Notes, reactions and reposts')
+    expect(component.find('[data-testid="issue-token-decrypt-warning"]').exists()).toBe(false)
+
+    await form.find('[data-method="nip04_encrypt"]').trigger('click')
+    await chooseKinds(component, 'Profile only')
+    await form.trigger('submit')
+    await vi.waitFor(() => expect(state.issued).toHaveLength(1))
+    expect(state.issued[0]).toMatchObject({ kinds: [0], methods: ['nip04_encrypt'] })
   })
 
   it('issues an encryption-only token, but not one with nothing allowed', async () => {

@@ -200,6 +200,10 @@ is refused and the connection is marked expired (#98); without one it lasts unti
 across restarts and can be revoked. See "Connecting an app" in
 [`backend/README.md`](backend/README.md#connecting-an-app-53).
 
+For an app that writes articles, **Long-form posting** grants what it needs to publish, keep private
+drafts and upload media. See "Apps for long-form writing" in
+[`docs/operating.md`](docs/operating.md#apps-for-long-form-writing).
+
 An app that shows its own `nostrconnect://` code instead of asking for a `bunker://` string is
 connected from the **Connections** page (#148): paste the code, check what the app says it is and
 asks for, choose the identity and what it may do, and confirm. The same rules apply as for a token,

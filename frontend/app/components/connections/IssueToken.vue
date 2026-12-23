@@ -75,6 +75,13 @@ const kinds = computed<{ kinds: number[] } | { error: string }>(() => {
   if (preset.value === 'custom') return parseKinds(custom.value)
   return { kinds: KIND_PRESETS[preset.value]!.kinds }
 })
+/** The preset chosen, when it is one rather than custom kinds or none. */
+const chosenPreset = computed(() => typeof preset.value === 'number' ? KIND_PRESETS[preset.value] : undefined)
+// A preset with encryption methods ticks exactly those, and leaving it clears them. Between presets
+// without any, what was ticked by hand stays.
+watch(chosenPreset, (now, before) => {
+  if (now?.methods || before?.methods) methods.value = [...(now?.methods ?? [])]
+})
 const kindsError = computed(() => preset.value === 'custom' && custom.value.trim() && 'error' in kinds.value ? kinds.value.error : undefined)
 const methodsError = computed(() => preset.value === 'none' && !methods.value.length ? 'Choose at least one method, or kinds the app may sign.' : undefined)
 const decrypts = computed(() => methods.value.some(isDecrypt))
@@ -170,6 +177,9 @@ async function copy() {
 function done() {
   issued.value = undefined
   label.value = ''
+  // With the methods, or a preset that ticks some would stay chosen without them.
+  preset.value = 0
+  custom.value = ''
   methods.value = []
   lifetime.value = 0
   rateLimit.value = 0
@@ -326,6 +336,23 @@ function done() {
             placeholder="1, 7, 30023"
             aria-label="Kinds"
           />
+          <div
+            v-if="chosenPreset?.description"
+            class="space-y-1.5 text-sm text-muted"
+            data-testid="issue-token-preset-description"
+          >
+            <ul class="list-disc space-y-0.5 pl-4">
+              <li
+                v-for="line in chosenPreset.description"
+                :key="line"
+              >
+                {{ line }}
+              </li>
+            </ul>
+            <p v-if="chosenPreset.relays">
+              {{ chosenPreset.relays }}
+            </p>
+          </div>
         </div>
       </UFormField>
       <UFormField

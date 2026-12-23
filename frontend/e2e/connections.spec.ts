@@ -3,7 +3,8 @@
 // library) connects with it and signs a granted kind, the user sees the app and revokes it, and the
 // app can sign no more. An app granted the encryption methods (#97) encrypts and decrypts NIP-44
 // with the brand's key, and each decrypt is in the export. A connection issued for 7 days (#98)
-// shows when it ends. A connection issued with a rate limit (#101) is refused past its burst. A
+// shows when it ends. One issued for long-form posting (diogel-io/workspace#259) signs articles,
+// drafts, uploads and relay logins, and no relay lists. A connection issued with a rate limit (#101) is refused past its burst. A
 // signer issues their own token on the page and connects an app with it (#142). An app that
 // shows its own nostrconnect:// code (nostr-tools' BunkerSigner.fromURI) is connected from the page
 // (#148). The bunker's relay is the in-process
@@ -177,6 +178,51 @@ test('an app granted NIP-44 encrypts and decrypts as the brand, and each decrypt
   expect(decrypts).toHaveLength(1)
   expect(csv).not.toContain('hello brand')
   expect(csv).not.toContain(incoming)
+})
+
+test('an app connected for long-form posting publishes, keeps drafts and signs no relay lists (workspace#259)', async ({ page }) => {
+  await page.goto('/connections')
+  const form = page.getByTestId('issue-token')
+  await form.getByRole('combobox').first().click()
+  await page.getByRole('option', { name: /\(you\)/ }).click()
+  await form.getByLabel('Label').fill('e2e long-form app')
+  await form.locator('#issue-token-kinds').click()
+  await page.getByRole('option', { name: /^Long-form posting/ }).click()
+  await expect(form.getByTestId('issue-token-preset-description')).toContainText('30023 publishes articles')
+  await expect(form.getByLabel('Encrypt messages (NIP-44)')).toBeChecked()
+  await expect(form.getByLabel('Read encrypted messages (NIP-44)')).toBeChecked()
+  await form.getByRole('button', { name: 'Issue token' }).click()
+  const uri = (await page.getByTestId('issued-uri').textContent())!.trim()
+  await page.getByRole('button', { name: 'Done' }).click()
+
+  const app = await connectApp(uri)
+  const brand = new URL(uri).hostname
+  // A NIP-37 draft is encrypted to the writer's own key.
+  const draft = await within(app.nip44Encrypt(brand, 'an unfinished article'))
+  expect(await within(app.nip44Decrypt(brand, draft))).toBe('an unfinished article')
+  for (const event of [
+    { kind: 30023, tags: [['d', 'article'], ['title', 'An article']], content: '# An article' },
+    { kind: 31234, tags: [['d', 'draft'], ['k', '30023']], content: draft },
+    { kind: 24242, tags: [['t', 'upload'], ['x', 'a'.repeat(64)], ['expiration', String(note().created_at + 60)]], content: 'Upload' },
+    { kind: 22242, tags: [['relay', relay], ['challenge', 'e2e']], content: '' }
+  ]) {
+    const signed = await within(app.signEvent({ ...note(), ...event }))
+    expect(signed).toMatchObject({ kind: event.kind, pubkey: brand })
+  }
+  // The relay lists it reads, and an ordinary note.
+  for (const kind of [10002, 10013, 1]) {
+    expect(await refusal(app.signEvent({ ...note(), kind, content: '' }))).toContain('Forbidden')
+  }
+  expect(await refusal(app.nip04Encrypt(brand, 'x'))).toContain('Forbidden')
+
+  // Revoked, so later tests count only their own.
+  await page.reload()
+  const row = page.getByTestId('connections-list').locator('li').filter({ hasText: '31234 Private draft' })
+  await expect(row).toHaveCount(1)
+  await row.getByRole('button', { name: /^Revoke/ }).click()
+  await row.getByRole('button', { name: 'Revoke', exact: true }).click()
+  expect(await refusal(app.signEvent(note()))).toContain('Not connected')
+  await app.close()
 })
 
 test('a connection issued for 7 days signs and shows when it ends (#98)', async ({ page }) => {
