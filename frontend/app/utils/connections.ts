@@ -17,18 +17,45 @@ export const KIND_NAMES: Record<number, string> = {
   22242: 'Relay auth',
   24242: 'Blossom auth',
   27235: 'HTTP auth',
-  30023: 'Article'
+  30023: 'Article',
+  31234: 'Private draft'
 }
 
 export function kindLabel(kind: number): string {
   return KIND_NAMES[kind] ? `${kind} ${KIND_NAMES[kind]}` : String(kind)
 }
 
+export interface KindPreset {
+  label: string
+  kinds: number[]
+  /** Encryption methods the app needs too: choosing the preset ticks exactly these. */
+  methods?: EncryptionMethod[]
+  /** What each permission is for, one line each. */
+  description?: string[]
+  /** What the relays the app publishes to must accept. Bancwr does not manage those relays. */
+  relays?: string
+}
+
 /** Presets for a new token: what an app of that sort needs. */
-export const KIND_PRESETS: { label: string, kinds: number[] }[] = [
+export const KIND_PRESETS: KindPreset[] = [
   { label: 'Notes and reactions', kinds: [1, 7] },
   { label: 'Notes, reactions and reposts', kinds: [1, 6, 7] },
-  { label: 'Profile only', kinds: [0] }
+  { label: 'Profile only', kinds: [0] },
+  // NIP-23 articles, NIP-37 drafts and Blossom uploads (diogel-io/workspace#259). The app only reads
+  // the relay lists, kinds 10002 and 10013, so it may not sign them.
+  {
+    label: 'Long-form posting',
+    kinds: [22242, 24242, 30023, 31234],
+    methods: ['nip44_encrypt', 'nip44_decrypt'],
+    description: [
+      '30023 publishes articles.',
+      '31234 saves private drafts.',
+      '24242 authorises media uploads to a Blossom server.',
+      '22242 logs in to relays that ask for it.',
+      'Encrypting and reading with NIP-44 locks and opens the drafts.'
+    ],
+    relays: 'Relays with a list of allowed kinds need these too: 30023 on the writer\'s public write relays, and 31234 with relay login (22242) on their private draft relays. These are the writer\'s relays, not the bunker\'s.'
+  }
 ]
 
 /** The encryption methods an app may be allowed (#97), in the order the bunker lists them. */

@@ -836,6 +836,38 @@ identity or the app asks only for permissions the token does not allow, is used 
 used, with no connection, and the audit log has a `token_revoked` event with
 `reason=connect_refused`. Issue a new token.
 
+## Apps for long-form writing
+
+To connect an app that publishes articles and keeps private drafts, such as Obstrlish, choose
+**Long-form posting** under **May sign** when issuing a token (diogel-io/workspace#259). It grants
+these permissions and nothing else:
+
+| Permission | What it is for |
+|------------|----------------|
+| Sign kind 30023 | Publishing articles (NIP-23) |
+| Sign kind 31234 | Saving private drafts (NIP-37) |
+| Sign kind 24242 | Authorising media uploads to a Blossom server |
+| Sign kind 22242 | Logging in to a relay that asks for it (NIP-42) |
+| `nip44_encrypt` and `nip44_decrypt` | Locking drafts to the identity's own key, and opening them |
+
+- The app reads the writer's relay lists, kinds 10002 and 10013, but can't change them.
+- **Read encrypted messages** is not limited to drafts: the app can read every NIP-44 message sent
+  to the key. See [Apps that read and send private messages](#apps-that-read-and-send-private-messages).
+- Opening many drafts at once can pass the default limit of 60 requests a minute, with a burst of
+  20. If the app is told to wait, issue a token with a higher **Rate limit**.
+- To change what a connected app may do, issue a new token.
+
+The writer's own relays must accept what the app publishes. Bancwr doesn't manage those relays, and
+they are not the bunker's relays on the **Config** page. If you run them with a list of allowed
+kinds:
+
+| Relay | Allow |
+|-------|-------|
+| Public write relays (the writer's kind 10002 list) | 30023 |
+| Private draft relays (the writer's kind 10013 list) | 31234, and NIP-42 login (22242) |
+
+Both also need to serve the relay lists the app reads: kinds 10002 and 10013.
+
 ## The signing log and audit events
 
 The bunker records every signature it makes, and every change to who may sign: connection tokens
