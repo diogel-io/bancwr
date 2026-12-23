@@ -98,8 +98,7 @@ explains each check, and how to pin `compose.yaml` to the digest you verified.
 
 ## Running the Environment
 
-For local development in a JetBrains IDE, including the one-time bunker key setup, see
-[Running Bancwr in a JetBrains IDE](docs/ide.md).
+For local development without Podman, see [Developing in RustRover](#developing-in-rustrover).
 
 1. Create a `.env` file from the example:
    ```bash
@@ -484,6 +483,130 @@ The role values changed from `administrator`, `user` and `signer` to `administra
 The log names every member whose role changed and every connection revoked. A script that adds
 members through `POST /api/bunker/team` must send `signer` where it sent `user`: `user` is now
 refused with `400`.
+
+## Developing in RustRover
+
+This runs the Rust backend on port 3000 and the Nuxt frontend on port 3001 as local processes, with
+no Podman. Its settings, database and keys live under `backend/` and `frontend/`. The `.env` at the
+repository root is only for compose: neither process reads it here.
+
+### 1. Install the tools
+
+- **Rust**, through [rustup](https://rustup.rs). `rust-toolchain.toml` selects the stable toolchain.
+- **Node.js 24**, the version in `frontend/.nvmrc`.
+- **pnpm**, at the version pinned in `frontend/package.json`. Run `corepack enable` once and
+  Corepack uses that version inside `frontend/`.
+- **OpenSSL**, to generate the secrets below.
+
+Then install the frontend's packages, from the repository root:
+
+```bash
+cd frontend
+pnpm install
+```
+
+### 2. Open the project
+
+1. Open the repository root in RustRover, not `backend/`, so that it finds the shared run
+   configurations in `.run/`.
+2. If the Cargo tool window (**View**, **Tool Windows**, **Cargo**) does not list `bunker`,
+   right-click `backend/Cargo.toml` in the project tree and select **Attach Cargo Project**.
+3. In **Settings**, **Rust**, check that a toolchain version is shown. If it says N/A, set the
+   toolchain location, usually `~/.cargo/bin`.
+4. In **Settings**, **Languages & Frameworks**, **JavaScript Runtime**, select Node.js 24.
+5. In **Run**, **Edit Configurations**, open **Run Frontend** and check its package manager. The
+   shared configuration expects pnpm at `~/.local/share/pnpm/bin/pnpm`; if yours is elsewhere,
+   select the path that `command -v pnpm` prints.
+
+### 3. Create the settings files
+
+Git ignores both files. If you already have them, edit them rather than starting again.
+
+`backend/.env`:
+
+```dotenv
+BUNKER_PORT=3000
+DATABASE_PATH=./data/bancwr.db
+BANCWR_ROOT_KEY_FILE=./secrets/bancwr_root_key
+BANCWR_CONSOLE_URL=http://localhost:3001
+BANCWR_ADMIN_PUBKEY=<the npub you will sign in with>
+BANCWR_PROXY_SECRET=<a value from openssl rand -hex 32>
+```
+
+`frontend/.env`:
+
+```dotenv
+NUXT_SITE_ORIGIN=http://localhost:3001
+NUXT_PROXY_SECRET=<the same value as BANCWR_PROXY_SECRET>
+NUXT_SESSION_PASSWORD=<a different value from openssl rand -hex 32>
+```
+
+Leave out the angle brackets. `BANCWR_ADMIN_PUBKEY` is your own npub, never the bunker's (see
+[The first administrator](#the-first-administrator)). Paths in `backend/.env` are relative to
+`backend/`, where the run configurations start the bunker.
+
+NIP-46 is off unless `backend/.env` sets `NIP46_ENABLED=true`, which you need to connect apps. You
+can then choose the relays on the Config page.
+
+Keep real secrets out of the `.env.example` files, which are committed.
+
+### 4. Create the bunker's key, once
+
+If `backend/data/bunker-key.enc` already exists, skip this step and keep the
+`backend/secrets/bancwr_root_key` that belongs to it.
+
+From the repository root, create the root credential and a new throwaway key for development, then
+import the key:
+
+```bash
+cd backend
+mkdir -p -m 700 secrets data
+[ -e secrets/bancwr_root_key ] || (umask 077; openssl rand -hex 32 > secrets/bancwr_root_key)
+(umask 077; openssl rand -hex 32 > secrets/bunker_nsec)
+BUNKER_NSEC_FILE=secrets/bunker_nsec cargo run -- import-key
+```
+
+To use a key you already have, put its nsec in `secrets/bunker_nsec` instead of generating one.
+
+When it prints "Imported the bunker's key", delete the plain copy:
+
+```bash
+rm secrets/bunker_nsec
+```
+
+**Delete only `bunker_nsec`.** The bunker reads `bancwr_root_key` at every start, and nothing else can
+decrypt its key. Never set `BUNKER_NSEC` or `BUNKER_NSEC_FILE` in `backend/.env` or a run
+configuration: the bunker stays locked while either is set.
+
+### 5. Run it
+
+1. Start **Run Backend**. The first build takes a while. Wait for `Key decrypted` in its log.
+2. Start **Run Frontend**.
+3. Open <http://localhost:3000/health>, which should answer `{"status":"ok"}`.
+4. Open <http://localhost:3001> and sign in with the key you set as `BANCWR_ADMIN_PUBKEY`.
+
+**Run Dev All** starts both in one window. It needs `cargo` on the `PATH` RustRover was started
+with, which a desktop launcher may not provide (see the table below).
+
+Restart the backend after changing `backend/.env`, and the frontend after changing `frontend/.env`.
+Restarting the frontend signs you out, unless `frontend/.env` sets
+`NUXT_SESSION_STORE_DIR=.data/sessions`.
+
+To debug the backend, set a breakpoint and start **Run Backend** with **Debug**. The other shared
+configurations are **Test Backend**, **Test Frontend**, **Test Frontend E2E**, **Lint Frontend**,
+**Typecheck Frontend** and **Build Frontend**.
+
+### If it does not work
+
+| What you see | What to do |
+|--------------|------------|
+| Sign-in fails with 503, "The bunker "main" can't be reached" | Open <http://localhost:3000/health>. If nothing answers, the backend is not running: read its log. If it answers, check that the two proxy secrets match, then restart both. |
+| `cargo: not found` from **Run Dev All** | Use **Run Backend** and **Run Frontend** instead, or start RustRover from a terminal where `cargo --version` works. |
+| The backend stops, naming `BANCWR_PROXY_SECRET` or `BANCWR_CONSOLE_URL` | Set it in `backend/.env`, as in step 3. |
+| "The bunker is locked", root credential file cannot be read | Put the original `bancwr_root_key` back in `backend/secrets/`. A new one cannot decrypt the existing key. |
+| "The bunker is locked", the plain key is still configured | Remove `BUNKER_NSEC` and `BUNKER_NSEC_FILE` from `backend/.env` and the run configuration. |
+| "No administrator is registered" | Set `BANCWR_ADMIN_PUBKEY` in `backend/.env`, not in the root `.env`, and restart the backend. |
+| 401 from `/api/auth/session` in the browser console | Nothing: it is expected before you sign in. |
 
 ## Known limits
 
