@@ -8,7 +8,8 @@
 // a member could sign in as a key they did not mean. Reconnecting needs no confirmation: it already
 // refuses any key but the signed-in one.
 import { npubEncode } from 'nostr-tools/nip19'
-import { Nip46Cancelled, Nip46Timeout } from '~/composables/useNip46'
+import { renderSVG } from 'uqr'
+import { Nip46Cancelled, Nip46Timeout, type RemoteSigner } from '~/composables/useNip46'
 import type { SignerMethod } from '~/composables/useUserSigner'
 import type { FollowProfile } from '~/utils/follows'
 import { lookupKeyProfile, lookupRelays, queryRelays } from '~/utils/key-profile'
@@ -115,12 +116,39 @@ async function withExtension() {
   }
 }
 
-async function withBunker() {
+const withBunker = () => withRemote(() => nip46.connect(bunkerUri.value))
+
+/** The nostrconnect:// code on screen, for a signer to scan. */
+const codeUri = ref('')
+const copied = ref(false)
+// An image, not injected markup, as for a connection token's code (IssueToken).
+const codeImage = computed(() => codeUri.value ? `data:image/svg+xml;utf8,${encodeURIComponent(renderSVG(codeUri.value, { border: 4 }))}` : '')
+
+const withCode = () => withRemote(async () => {
+  copied.value = false
+  try {
+    return await nip46.connectByCode(uri => (codeUri.value = uri))
+  } finally {
+    codeUri.value = ''
+  }
+})
+
+async function copyCode() {
+  await navigator.clipboard.writeText(codeUri.value)
+  copied.value = true
+}
+
+// Leaving with a code on screen: stop waiting for a signer to answer it.
+onBeforeUnmount(() => {
+  if (codeUri.value) void nip46.cancel()
+})
+
+async function withRemote(connect: () => Promise<RemoteSigner>) {
   busy.value = 'nip46'
   error.value = undefined
   anotherKey.value = undefined
   try {
-    const signer = await nip46.connect(bunkerUri.value)
+    const signer = await connect()
     if (props.expectedPubkey || props.confirmKey) {
       const pubkey = await signer.getPublicKey()
       if (props.expectedPubkey && pubkey !== props.expectedPubkey) {
@@ -185,6 +213,7 @@ async function cancel() {
 
 const phaseText = computed(() => ({
   'idle': '',
+  'waiting-for-scan': 'Waiting for your signer…',
   'connecting': 'Connecting to your signer…',
   'signing': 'Waiting for your signer to sign…',
   'awaiting-approval': 'Your signer is asking you to approve this request.'
@@ -279,7 +308,8 @@ const phaseText = computed(() => ({
           connected sites, disconnect <strong>{{ origin }}</strong>, choose the key, and sign in again.
         </p>
         <p v-else>
-          Paste the connection string of the signer that holds the key you want.
+          Connect the signer that holds the key you want: scan a new QR code with it, or paste its
+          connection string.
         </p>
       </template>
     </UAlert>
@@ -320,8 +350,45 @@ const phaseText = computed(() => ({
       <h2 class="text-sm font-medium">
         Remote signer (NIP-46)
       </h2>
+      <UButton
+        v-if="busy !== 'nip46'"
+        block
+        icon="i-lucide-qr-code"
+        :disabled="!!busy"
+        data-testid="show-code"
+        @click="withCode"
+      >
+        Show QR code
+      </UButton>
+      <div
+        v-if="codeUri"
+        class="space-y-2"
+        data-testid="connect-code"
+      >
+        <p class="text-sm text-muted">
+          Scan this with your signer app. In Symudol: <strong>Settings</strong>, <strong>Remote
+          Signer (NIP-46)</strong>, <strong>New connection</strong>, <strong>Connect to a
+          client</strong>, <strong>Scan QR code</strong>. Then approve the connection.
+        </p>
+        <img
+          :src="codeImage"
+          alt="QR code for your signer to scan"
+          class="mx-auto w-full max-w-72 rounded-md bg-white"
+        >
+        <UButton
+          block
+          color="neutral"
+          variant="outline"
+          icon="i-lucide-copy"
+          data-testid="copy-code"
+          @click="copyCode"
+        >
+          {{ copied ? 'Copied' : 'Copy link instead' }}
+        </UButton>
+      </div>
       <UFormField
-        label="Connection string"
+        v-if="!codeUri"
+        label="Or paste a connection string"
         help="The bunker:// string your remote signer gives you."
       >
         <UInput

@@ -3,8 +3,9 @@ import type { Page } from '@playwright/test'
 import { continueAsKey, installExtension } from './extension'
 import { anonymousTest as test, expect } from './fixtures'
 import { generateNsec, npubFromNsec } from './keys'
+import { startRemoteSigner } from './remote-signer'
 import { cookieJarPost, signInAs } from './sign-in'
-import { baseUrl, restartFrontend } from './stack'
+import { baseUrl, relayPorts, restartFrontend } from './stack'
 
 async function signInWithExtension(page: Page) {
   await page.getByRole('button', { name: 'Sign in with extension' }).click()
@@ -80,6 +81,25 @@ test('a registered key signs in through a NIP-46 remote signer', async ({ page }
 
   await expect(page).toHaveURL('/', { timeout: 30_000 })
   await expect(page.getByRole('group', { name: /^Signed in as / })).toHaveAttribute('aria-label', /, Signer$/)
+})
+
+test('a registered key signs in by scanning the QR code with its signer', async ({ page, context }) => {
+  await context.grantPermissions(['clipboard-read', 'clipboard-write'])
+  const signer = startRemoteSigner(process.env.E2E_SIGNER_NSEC!, `ws://127.0.0.1:${relayPorts().relay}`)
+  try {
+    await page.goto('/sign-in')
+    await page.getByRole('button', { name: 'Show QR code' }).click()
+    await expect(page.getByAltText('QR code for your signer to scan')).toBeVisible()
+    await page.getByTestId('copy-code').click()
+    await expect(page.getByTestId('copy-code')).toHaveText('Copied')
+    await signer.answerCode(await page.evaluate(() => navigator.clipboard.readText()))
+
+    await expect(page.getByTestId('confirm-npub')).toHaveText(npubFromNsec(process.env.E2E_SIGNER_NSEC!))
+    await continueAsKey(page)
+    await expect(page).toHaveURL('/', { timeout: 30_000 })
+  } finally {
+    signer.stop()
+  }
 })
 
 test('a bunker:// string that is not one is refused before anything is contacted', async ({ page }) => {
