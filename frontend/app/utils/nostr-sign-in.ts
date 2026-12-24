@@ -24,6 +24,7 @@ export type SignInResult =
   | { status: 200, pubkey: string, npub: string, role: string }
   | { status: 401, error: 'not_authenticated', reason?: string }
   | { status: 403, error: 'not_registered' | 'forbidden', npub?: string, reason?: string }
+  | { status: 503, error: 'bunker_unreachable' }
 
 /** 401 reasons that a fresh challenge can cure: the user was slow, or signed an old one. */
 const RETRYABLE = new Set(['stale_event', 'expired_challenge', 'unknown_challenge'])
@@ -57,8 +58,20 @@ export async function signInWithNostr(
   return first
 }
 
+/**
+ * A refusal's body. The sign-in routes answer `{ error, reason }` themselves; the origin check and
+ * an unreachable bunker are thrown errors, which carry the same under `data`.
+ */
+async function refusalOf(response: Response): Promise<SignInResult> {
+  const body = await response.json().catch(() => ({})) as Record<string, unknown>
+  const data = body.data && typeof body.data === 'object' ? body.data : body
+  return { status: response.status, ...data } as SignInResult
+}
+
 async function attempt(signer: NostrSigner, origin: string, fetchImpl: typeof fetch): Promise<SignInResult> {
   const issued = await fetchImpl(`${origin}/api/auth/challenge`, { method: 'POST', credentials: 'same-origin' })
+  // Refused before anything is signed, such as from another address than NUXT_SITE_ORIGIN.
+  if (!issued.ok) return await refusalOf(issued)
   const { challenge, proofs } = await issued.json() as { challenge: string, proofs?: string[] }
 
   // Each member-proof bunker's challenge rides in the same body (#151), so one signature signs the
@@ -77,5 +90,6 @@ async function attempt(signer: NostrSigner, origin: string, fetchImpl: typeof fe
     headers: { 'Content-Type': 'application/json', 'Authorization': `Nostr ${base64(JSON.stringify(signed))}` },
     body
   })
+  if (!response.ok) return await refusalOf(response)
   return { status: response.status, ...(await response.json()) } as SignInResult
 }

@@ -193,9 +193,16 @@ impl Passphrase {
     /// file `BANCWR_ROOT_KEY_FILE` names, when that can be read.
     pub fn from_env() -> Result<Self, BackupError> {
         let path = non_empty_env(BACKUP_KEY_FILE_ENV).ok_or(BackupError::PassphraseNotSet)?;
+        let root_path = non_empty_env(key_store::ROOT_KEY_FILE_ENV);
+        Self::from_files(Path::new(&path), root_path.as_deref().map(Path::new))
+    }
+
+    /// From the file at `path`. Refused when it holds the same value as the root credential's file,
+    /// when that can be read.
+    pub fn from_files(path: &Path, root_path: Option<&Path>) -> Result<Self, BackupError> {
         let text = Zeroizing::new(fs::read_to_string(path).map_err(BackupError::PassphraseUnreadable)?);
         let passphrase = Self::new(&text)?;
-        if let Some(root_path) = non_empty_env(key_store::ROOT_KEY_FILE_ENV) {
+        if let Some(root_path) = root_path {
             if let Ok(root) = fs::read_to_string(root_path).map(Zeroizing::new) {
                 if root.trim().eq_ignore_ascii_case(&passphrase.0) {
                     return Err(BackupError::PassphraseIsRootKey);

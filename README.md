@@ -8,29 +8,43 @@
 
 ## Status
 
-Bancwr 0.1.0, the first release, is free and published for testing and public review: install it,
-try it with your team and your apps, and tell us what breaks, what is unclear and what is missing.
+Bancwr is free and published for testing and public review: [install it](#install), try it with your
+team and your apps, and tell us what breaks, what is unclear and what is missing.
 
 - Bugs, questions and feedback: [open an issue](https://github.com/diogel-io/bancwr/issues).
 - Vulnerabilities: report them privately, as [Security](#security) describes, never in a public
   issue.
+
+## Install
+
+You need a Linux server with Podman or Docker, and your own Nostr public key (npub).
+
+```bash
+git clone --depth 1 --branch v0.2.1 https://github.com/diogel-io/bancwr # x-release-please-version
+cd bancwr
+./setup.sh --admin npub1... --origin https://bancwr.example
+```
+
+`setup.sh` creates the secrets and the bunker's key, starts Bancwr, checks that it works, and lists
+what is left for you to do. It is in releases after 0.2.1. To try Bancwr on your own machine, leave
+out `--origin` and open `http://localhost:3001`.
+
+[docs/installing.md](docs/installing.md) covers what it does, importing a key you already have,
+several organisations on one server, and what an AI agent installing Bancwr should and shouldn't do.
 
 ## Podman Images
 
 Images are published to GitHub Container Registry (GHCR). Backend and frontend share one version
 and are released together.
 
-**Bancwr has not been released yet.** There are no `v*` tags or
-[GitHub releases](https://github.com/diogel-io/bancwr/releases), so `latest`, `<version>` and
-`<major>.<minor>` are not published until the first release, `v0.1.0`. Until then only trunk builds
-exist: `edge`, `master`, `sha-<short>` and `<semVer>`. The releases page is the record of what has
-been released.
+The [releases page](https://github.com/diogel-io/bancwr/releases) is the record of what has been
+released.
 
 | Tag | Points at |
 |-----|-----------|
-| `latest` | The newest release, from the first release on. What `compose.yaml` follows, pinned to its version. |
-| `<version>`, such as `0.1.0` | That release, from the first release on. Rebuilt weekly on fresh base images, so the digest can change; the code does not. |
-| `<major>.<minor>`, such as `0.1` | The newest patch of that release line, from the first release on. |
+| `latest` | The newest release. What `compose.yaml` follows, pinned to its version. |
+| `<version>`, such as `0.1.0` | That release. Rebuilt weekly on fresh base images, so the digest can change; the code does not. |
+| `<major>.<minor>`, such as `0.1` | The newest patch of that release line. |
 | `edge` | Trunk: the latest `master` commit, not a reviewed release. |
 | `master` | The same image as `edge`. |
 | `sha-<short>` | One specific commit. |
@@ -46,10 +60,10 @@ Versions, tags, and the release process are described in [docs/releasing.md](doc
 
 ### Backend
 ```bash
-# The newest release (from v0.1.0 on)
+# The newest release
 podman pull ghcr.io/diogel-io/bancwr-diogel-backend:latest
 
-# A specific release (from v0.1.0 on)
+# A specific release
 podman pull ghcr.io/diogel-io/bancwr-diogel-backend:0.1.0
 
 # Trunk
@@ -58,10 +72,10 @@ podman pull ghcr.io/diogel-io/bancwr-diogel-backend:edge
 
 ### Frontend
 ```bash
-# The newest release (from v0.1.0 on)
+# The newest release
 podman pull ghcr.io/diogel-io/bancwr-diogel-frontend:latest
 
-# A specific release (from v0.1.0 on)
+# A specific release
 podman pull ghcr.io/diogel-io/bancwr-diogel-frontend:0.1.0
 
 # Trunk
@@ -100,6 +114,8 @@ explains each check, and how to pin `compose.yaml` to the digest you verified.
 
 For local development without Podman, see [Developing in RustRover](#developing-in-rustrover).
 
+[`setup.sh`](#install) does all of this. To do it by hand instead:
+
 1. Create a `.env` file from the example:
    ```bash
    cp .env.example .env
@@ -110,17 +126,18 @@ For local development without Podman, see [Developing in RustRover](#developing-
    - `NUXT_SITE_ORIGIN`, the `https://` address you will open Bancwr on (see [HTTPS](#https)).
 
    `podman compose` refuses to start without `BANCWR_PROXY_SECRET`, `NUXT_SESSION_PASSWORD` or
-   `NUXT_SITE_ORIGIN`. `BANCWR_ADMIN_PUBKEY` is optional: without it, the first key to sign in is told how to
-   become the first administrator.
+   `NUXT_SITE_ORIGIN`. `BANCWR_ADMIN_PUBKEY` is optional: without it, the first key to sign in is
+   told how to become the first administrator.
 
    NIP-46 is on by default (`NIP46_ENABLED`; set it to `false` to turn it off). After you sign in,
    choose the bunker's relays under **Config**, **Bunker relays**, or set `NIP46_RELAYS` to fix them
    in `.env` instead (see [Connecting apps](#connecting-apps-nip-46)).
-3. Create the root credential and the backup passphrase, and import the bunker's key, once. The key is encrypted at rest and
-   is never set in `.env`: follow [A new installation](docs/operating.md#a-new-installation). Until
-   it is imported the bunker runs locked, signs nothing, and its health check says why. Upgrading
-   from 0.1.0, follow [Migrating from 0.1.0](docs/operating.md#migrating-from-010) instead.
-4. (Optional) Ensure the Podman socket is running (required for `podman compose`):
+3. Create the root credential, the backup passphrase and the bunker's key, once: follow
+   [By hand](docs/operating.md#by-hand). Until the key exists the bunker runs locked, signs nothing,
+   and its health check says why. Upgrading from 0.1.0, follow
+   [Migrating from 0.1.0](docs/operating.md#migrating-from-010) instead.
+4. (Optional) Ensure the Podman socket is running (required for `podman compose` with Docker's
+   compose plugin):
    ```bash
    systemctl --user enable --now podman.socket
    ```
@@ -129,22 +146,16 @@ For local development without Podman, see [Developing in RustRover](#developing-
    podman compose up -d
    ```
 
-   Before the first release, the `0.1.0` images that `compose.yaml` pins do not exist yet, so this
-   fails to pull them. Until `v0.1.0`, run trunk instead with a local `compose.override.yaml`
-   beside `compose.yaml`, which compose reads automatically. Leave `compose.yaml` itself as it is:
-   each release PR bumps its pins.
+To run trunk instead of a release, put this in `compose.override.yaml` beside `compose.yaml`, which
+compose reads automatically. Leave `compose.yaml` itself as it is: each release PR bumps its pins.
 
-   ```yaml
-   services:
-     bunker:
-       image: ghcr.io/diogel-io/bancwr-diogel-backend:edge
-     frontend:
-       image: ghcr.io/diogel-io/bancwr-diogel-frontend:edge
-   ```
-
-   Once both `0.1.0` images are published to GHCR (`podman pull` of each succeeds), delete
-   `compose.override.yaml` and run `podman compose up -d` again.
-   While the override is there, compose keeps running the unreleased `edge` images.
+```yaml
+services:
+  bunker:
+    image: ghcr.io/diogel-io/bancwr-diogel-backend:edge
+  frontend:
+    image: ghcr.io/diogel-io/bancwr-diogel-frontend:edge
+```
 
 The frontend reaches the bunker over the compose network at `http://bunker:3000`, set as
 `NUXT_API_BASE` on the frontend service in `compose.yaml`. If you run the frontend image outside
@@ -518,67 +529,28 @@ pnpm install
    shared configuration expects pnpm at `~/.local/share/pnpm/bin/pnpm`; if yours is elsewhere,
    select the path that `command -v pnpm` prints.
 
-### 3. Create the settings files
+### 3. Create the settings and the bunker's key
 
-Git ignores both files. If you already have them, edit them rather than starting again.
+From the repository root, with the npub you will sign in with:
 
-`backend/.env`:
-
-```dotenv
-BUNKER_PORT=3000
-DATABASE_PATH=./data/bancwr.db
-BANCWR_ROOT_KEY_FILE=./secrets/bancwr_root_key
-BANCWR_CONSOLE_URL=http://localhost:3001
-BANCWR_ADMIN_PUBKEY=<the npub you will sign in with>
-BANCWR_PROXY_SECRET=<a value from openssl rand -hex 32>
+```bash
+./setup.sh dev --admin npub1...
 ```
 
-`frontend/.env`:
+It writes `backend/.env` and `frontend/.env` with the same proxy secret in both, builds the bunker,
+and creates a throwaway key for it. Git ignores everything it writes. It keeps the settings and the
+key you already have, so run it again whenever the two files may have drifted apart.
 
-```dotenv
-NUXT_SITE_ORIGIN=http://localhost:3001
-NUXT_PROXY_SECRET=<the same value as BANCWR_PROXY_SECRET>
-NUXT_SESSION_PASSWORD=<a different value from openssl rand -hex 32>
-```
-
-Leave out the angle brackets. `BANCWR_ADMIN_PUBKEY` is your own npub, never the bunker's (see
+`BANCWR_ADMIN_PUBKEY` is your own npub, never the bunker's (see
 [The first administrator](#the-first-administrator)). Paths in `backend/.env` are relative to
-`backend/`, where the run configurations start the bunker.
+`backend/`, where the run configurations start the bunker. Keep real secrets out of the
+`.env.example` files, which are committed.
 
-NIP-46 is off unless `backend/.env` sets `NIP46_ENABLED=true`, which you need to connect apps. You
-can then choose the relays on the Config page.
-
-Keep real secrets out of the `.env.example` files, which are committed.
-
-### 4. Create the bunker's key, once
-
-If `backend/data/bunker-key.enc` already exists, skip this step and keep the
-`backend/secrets/bancwr_root_key` that belongs to it.
-
-From the repository root, create the root credential and a new throwaway key for development, then
-import the key:
-
-```bash
-cd backend
-mkdir -p -m 700 secrets data
-[ -e secrets/bancwr_root_key ] || (umask 077; openssl rand -hex 32 > secrets/bancwr_root_key)
-(umask 077; openssl rand -hex 32 > secrets/bunker_nsec)
-BUNKER_NSEC_FILE=secrets/bunker_nsec cargo run -- import-key
-```
-
-To use a key you already have, put its nsec in `secrets/bunker_nsec` instead of generating one.
-
-When it prints "Imported the bunker's key", delete the plain copy:
-
-```bash
-rm secrets/bunker_nsec
-```
-
-**Delete only `bunker_nsec`.** The bunker reads `bancwr_root_key` at every start, and nothing else can
+Keep `backend/secrets/`. The bunker reads `bancwr_root_key` at every start, and nothing else can
 decrypt its key. Never set `BUNKER_NSEC` or `BUNKER_NSEC_FILE` in `backend/.env` or a run
 configuration: the bunker stays locked while either is set.
 
-### 5. Run it
+### 4. Run it
 
 1. Start **Run Backend**. The first build takes a while. Wait for `Key decrypted` in its log.
 2. Start **Run Frontend**.
@@ -600,9 +572,9 @@ configurations are **Test Backend**, **Test Frontend**, **Test Frontend E2E**, *
 
 | What you see | What to do |
 |--------------|------------|
-| Sign-in fails with 503, "The bunker "main" can't be reached" | Open <http://localhost:3000/health>. If nothing answers, the backend is not running: read its log. If it answers, check that the two proxy secrets match, then restart both. |
+| Sign-in fails with 503, "The bunker "main" can't be reached" | Open <http://localhost:3000/health>. If nothing answers, the backend is not running: read its log. If it answers, the two proxy secrets may differ: run `./setup.sh dev`, then restart both. |
 | `cargo: not found` from **Run Dev All** | Use **Run Backend** and **Run Frontend** instead, or start RustRover from a terminal where `cargo --version` works. |
-| The backend stops, naming `BANCWR_PROXY_SECRET` or `BANCWR_CONSOLE_URL` | Set it in `backend/.env`, as in step 3. |
+| The backend stops, naming `BANCWR_PROXY_SECRET` or `BANCWR_CONSOLE_URL` | Run `./setup.sh dev`, as in step 3. |
 | "The bunker is locked", root credential file cannot be read | Put the original `bancwr_root_key` back in `backend/secrets/`. A new one cannot decrypt the existing key. |
 | "The bunker is locked", the plain key is still configured | Remove `BUNKER_NSEC` and `BUNKER_NSEC_FILE` from `backend/.env` and the run configuration. |
 | "No administrator is registered" | Set `BANCWR_ADMIN_PUBKEY` in `backend/.env`, not in the root `.env`, and restart the backend. |

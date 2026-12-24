@@ -21,7 +21,7 @@ services:
 
     bunker-root:
       image: ghcr.io/diogel-io/bancwr-diogel-backend:0.2.1 # x-release-please-version
-      container_name: bancwr-bunker-root
+      container_name: ${BANCWR_NAME:-bancwr}-bunker-root
       restart: unless-stopped
       healthcheck:
         test: ["CMD", "bunker", "healthcheck"]

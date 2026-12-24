@@ -108,6 +108,7 @@ describe('Sign-in page', () => {
   it('explains every refusal in plain language', async () => {
     const reasons: [string, number, string][] = [
       ['wrong_url', 401, 'does not match the address'],
+      ['bad_origin', 403, 'does not match the address'],
       ['stale_event', 401, 'arrived too late'],
       ['expired_challenge', 401, 'request expired'],
       ['unknown_challenge', 401, 'request expired'],
@@ -123,6 +124,16 @@ describe('Sign-in page', () => {
       expect(component.find('[data-testid="sign-in-error"]').text(), reason).toContain(text)
     }
     expect(navigateTo).not.toHaveBeenCalled()
+  })
+
+  it('says the bunker can\'t be reached rather than that the key was refused', async () => {
+    signInWithNostr.mockResolvedValue({ status: 503, error: 'bunker_unreachable' })
+    const component = await mount(true)
+    await signInWithExtension(component)
+    const shown = component.find('[data-testid="sign-in-error"]').text()
+    expect(shown).toContain('can\'t reach its bunker')
+    expect(shown).toContain('not a problem with your key')
+    expect(shown).not.toContain('refused')
   })
 
   it('asks the extension for its key, shows it, and signs nothing until continued (#70)', async () => {

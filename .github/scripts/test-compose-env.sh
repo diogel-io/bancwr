@@ -6,7 +6,8 @@
 # Each documented variable is given a sentinel value, compose renders the file, and each sentinel
 # must arrive unchanged: a variable compose drops, or sets to a fixed value of its own, fails.
 # Variables under "# Only without compose." in .env.example are the exception: compose must not
-# read them from .env at all.
+# read them from .env at all. BANCWR_NAME, COMPOSE_PROJECT_NAME and BANCWR_PORT configure compose
+# itself rather than a service, so where each one lands is checked on its own.
 # Run from anywhere: bash .github/scripts/test-compose-env.sh
 set -euo pipefail
 
@@ -32,6 +33,11 @@ documented() {
 }
 
 mapfile -t with_compose < <(documented with)
+compose_only=(BANCWR_NAME COMPOSE_PROJECT_NAME BANCWR_PORT)
+for name in "${compose_only[@]}"; do
+  [[ " ${with_compose[*]} " == *" ${name} "* ]] || fail "${name} is not documented in .env.example"
+done
+mapfile -t with_compose < <(printf '%s\n' "${with_compose[@]}" | grep -vxF "$(printf '%s\n' "${compose_only[@]}")")
 mapfile -t without_compose < <(documented without)
 if [[ ${#with_compose[@]} -eq 0 ]]; then
   echo "FAIL no variables found in .env.example"
@@ -68,6 +74,19 @@ for name in "${with_compose[@]}"; do
     fi
   done < <(targets "${name}")
 done
+
+named=$(
+  for name in "${with_compose[@]}"; do export "${name}=$(sentinel "${name}")"; done
+  export BANCWR_NAME=acme COMPOSE_PROJECT_NAME=acme-project BANCWR_PORT=3456
+  docker compose -f "${compose_file}" --env-file "${env_example}" config --format json |
+    jq -r '[.name, .services.bunker.container_name, .services.frontend.container_name,
+      (.services.frontend.ports[0] | "\(.host_ip):\(.published)")] | join(" ")'
+)
+if [[ "${named}" == "acme-project acme-bunker acme-frontend 127.0.0.1:3456" ]]; then
+  echo "ok   BANCWR_NAME, COMPOSE_PROJECT_NAME and BANCWR_PORT name and publish the installation"
+else
+  fail "BANCWR_NAME, COMPOSE_PROJECT_NAME or BANCWR_PORT is not used: ${named}"
+fi
 
 for name in "${without_compose[@]}"; do
   if grep -Eq "\\\$\\{${name}([:?}-]|$)" "${compose_file}"; then

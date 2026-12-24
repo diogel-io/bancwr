@@ -198,3 +198,7 @@ path = "tests/integration/member_proof_test.rs"
 [[test]]
 name = "member_proof_unit_test"
 path = "tests/unit/member_proof_unit_test.rs"
+
+[[test]]
+name = "setup_test"
+path = "tests/unit/setup_test.rs"

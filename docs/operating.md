@@ -47,6 +47,15 @@ fix the cause and restart the bunker.
 
 ### A new installation
 
+`./setup.sh` creates the root credential, the backup passphrase and the key, and hands them to the
+bunker's user: see [Installing Bancwr](installing.md). A key it generates is never shown and exists
+only in `./data` and in backups, so copy the root credential, the backup passphrase and the first
+backup off the host.
+
+### By hand
+
+To do the same without `setup.sh`, or to see each step:
+
 1. Create the root credential and the backup passphrase, without either passing through your
    shell history:
 
@@ -148,7 +157,7 @@ the plain key is removed. Until then it runs locked and says so.
    it is `secrets/bunker_nsec` already.
 
 3. Create the root credential and the backup passphrase, and hand the files to the bunker's user,
-   as steps 1 and 3 of [A new installation](#a-new-installation) show.
+   as steps 1 and 3 of [By hand](#by-hand) show.
 
 4. Update `compose.yaml` to the 0.2.0 version. It no longer passes `BUNKER_NSEC`, and it mounts
    `./secrets/bancwr_root_key` and `./secrets/bancwr_backup_key` as the `bancwr_root_key` and
@@ -156,11 +165,11 @@ the plain key is removed. Until then it runs locked and says so.
    from the 0.1.0 secret-file steps, remove its `BUNKER_NSEC_FILE` line and its `bunker_nsec`
    secret.
 
-5. Import the key, as step 4 of [A new installation](#a-new-installation) shows. Check that the
+5. Import the key, as step 4 of [By hand](#by-hand) shows. Check that the
    npub it prints is the bunker's npub from before.
 
 6. Remove every plain copy: delete `secrets/bunker_nsec` as in step 5 of
-   [A new installation](#a-new-installation), delete the `BUNKER_NSEC` line from `.env`, and delete
+   [By hand](#by-hand), delete the `BUNKER_NSEC` line from `.env`, and delete
    any other copy of `.env` that still holds it.
 
 7. Start the bunker, and check it is healthy and has the same npub:
@@ -185,7 +194,8 @@ may have left your control, the key should be treated as exposed.
 ### Keep copies somewhere else
 
 If the host is lost, the key goes with it, and so does the bunker's identity. Keep one copy of the
-plain key offline, in a password manager or on an encrypted drive.
+plain key offline, in a password manager or on an encrypted drive. A key the bunker generated has no
+plain copy: keep a backup archive off the host instead, with the two secrets below.
 
 Keep the root credential too, somewhere other than the backups of `./data`. Without it,
 `bunker-key.enc` cannot be decrypted, and a restored bunker stays locked unless you import the
@@ -360,7 +370,7 @@ were in the archive.
 1. Put `compose.yaml` and `.env` in place, as for a new installation, and restore the two secrets
    from where you kept them: `secrets/bancwr_root_key` and `secrets/bancwr_backup_key`. Give them,
    and an empty `./data`, to the bunker's user as step 3 of
-   [A new installation](#a-new-installation) shows. There is no plain key to import.
+   [By hand](#by-hand) shows. There is no plain key to import.
 
 2. Restore:
 
@@ -600,7 +610,7 @@ up, in the same directory as the first:
    under its Config.
 
 2. Import its key, as for the first bunker, then delete the plain key as step 5 of
-   [A new installation](#a-new-installation) says:
+   [By hand](#by-hand) says:
 
    ```bash
    podman compose -f compose.yaml -f compose.several-bunkers.yaml run --rm --no-deps \
