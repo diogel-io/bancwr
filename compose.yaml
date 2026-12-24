@@ -1,8 +1,11 @@
+# ./setup.sh writes .env, creates the secrets and the bunker's key, and starts this: see
+# docs/installing.md.
 services:
     bunker:
       # A released version, bumped by each release PR (docs/releasing.md). :edge is trunk.
       image: ghcr.io/diogel-io/bancwr-diogel-backend:0.2.1 # x-release-please-version
-      container_name: bancwr-bunker
+      # BANCWR_NAME gives each installation on one host its own containers.
+      container_name: ${BANCWR_NAME:-bancwr}-bunker
       restart: unless-stopped
       # No published port: only the frontend reaches the bunker, over the compose network.
       # The image has no shell or curl (#16); it checks itself. Podman ignores an image's own
@@ -62,12 +65,12 @@ services:
     frontend:
       # The same version as the bunker: they are released together.
       image: ghcr.io/diogel-io/bancwr-diogel-frontend:0.2.1 # x-release-please-version
-      container_name: bancwr-frontend
+      container_name: ${BANCWR_NAME:-bancwr}-frontend
       restart: unless-stopped
       # Loopback only: sign-in needs HTTPS (http:// works only on localhost), so put a TLS reverse
       # proxy in front and point it here. See "HTTPS" in README.md.
       ports:
-        - "127.0.0.1:3001:3000"
+        - "127.0.0.1:${BANCWR_PORT:-3001}:3000"
       environment:
         - NUXT_API_BASE=http://bunker:3000
         - NUXT_PROXY_SECRET=${BANCWR_PROXY_SECRET:?Set BANCWR_PROXY_SECRET in .env (openssl rand -hex 32)}

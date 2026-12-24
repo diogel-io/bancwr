@@ -7,7 +7,7 @@
     "build": "nuxt build",
     "dev": "nuxt dev",
     "dev:backend": "cd ../backend && cargo run",
-    "dev:all": "concurrently \"npm run dev:backend\" \"npm run dev\"",
+    "dev:all": "concurrently --kill-others-on-fail \"npm run dev:backend\" \"npm run dev\"",
     "generate": "nuxt generate",
     "preview": "nuxt preview",
     "postinstall": "nuxt prepare",

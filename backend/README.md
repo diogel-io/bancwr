@@ -18,9 +18,23 @@ once:
 
 ```bash
 mkdir -p -m 700 secrets data
-(umask 077; openssl rand -hex 32 > secrets/bancwr_root_key)
+export BANCWR_ROOT_KEY_FILE=secrets/bancwr_root_key BANCWR_BACKUP_KEY_FILE=secrets/bancwr_backup_key
+cargo run -- init
+```
+
+`init` creates the root credential, the backup passphrase and the key where they are missing, checks
+the ones that exist, and prints the npub. It never replaces a file. It refuses to run when the key
+file exists without its root credential, or a database without its key file. The key is generated and
+written only as ciphertext. With `--import` it reads an existing key, as an nsec or in hex, from
+standard input instead. `--admin <npub>` checks the first administrator's key. `--uid <uid>` hands
+the files and their directories to the containers' user. [`setup.sh`](../docs/installing.md) runs it
+for a hosted installation, and `./setup.sh dev` for local development.
+
+`import-key` encrypts a key from a file instead, for a bunker set up by hand:
+
+```bash
 (umask 077; ${EDITOR:-nano} secrets/bunker_nsec)   # the key, as an nsec or in hex
-BUNKER_NSEC_FILE=secrets/bunker_nsec BANCWR_ROOT_KEY_FILE=secrets/bancwr_root_key cargo run -- import-key
+BUNKER_NSEC_FILE=secrets/bunker_nsec cargo run -- import-key
 rm secrets/bunker_nsec
 ```
 
@@ -992,7 +1006,7 @@ lead" applies only to identities they hold a `lead` grant on, checked on every r
 ### Build & Run with Podman
 
 1. Create the root credential and import the key, as
-   [docs/operating.md](../docs/operating.md#a-new-installation) describes, and a `.env` file from
+   [docs/operating.md](../docs/operating.md#by-hand) describes, and a `.env` file from
    `../.env.example`.
 
 2. Ensure the Podman socket is running (required for `podman compose`):

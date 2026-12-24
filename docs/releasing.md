@@ -237,7 +237,8 @@ branch `release-please--branches--master--components--bancwr`, labelled `autorel
 - sets the version from the commits since the last tag (see [Choosing the next version](#choosing-the-next-version));
 - writes the new section of `CHANGELOG.md` from the `feat`, `fix`, `perf` and `revert` commits;
 - bumps both images in `compose.yaml`, on the lines marked `# x-release-please-version`, so the
-  tagged commit's `compose.yaml` names its own release.
+  tagged commit's `compose.yaml` names its own release, and the version in the README's install
+  command the same way.
 
 A merge with no `feat`, `fix`, `perf`, `revert` or breaking commit (for example `docs` or `ci`
 alone) leaves the release PR as it is, or opens none.

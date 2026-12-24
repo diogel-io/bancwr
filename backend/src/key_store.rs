@@ -76,7 +76,7 @@ impl KeyStoreError {
             Self::RootKeyNotSet => "BANCWR_ROOT_KEY_FILE is not set, so the bunker cannot decrypt its key. Set it to the root credential's file and restart.",
             Self::RootKeyUnreadable(_) => "The root credential file (BANCWR_ROOT_KEY_FILE) cannot be read. Check that it is mounted and readable by the bunker's user, then restart.",
             Self::RootKeyMalformed => "The root credential is not 64 hexadecimal characters. It is the value `openssl rand -hex 32` printed when the key was imported.",
-            Self::KeyFileMissing => "There is no encrypted key file. Run `bunker import-key` once to create it, then restart.",
+            Self::KeyFileMissing => "There is no encrypted key file. Run `./setup.sh` once to create it (or `bunker import-key` by hand), then restart.",
             Self::KeyFileUnreadable(_) => "The encrypted key file cannot be read. Check that the data volume is mounted and readable by the bunker's user, then restart.",
             Self::KeyFileMalformed => "The encrypted key file is damaged or is not a Bancwr key file. Restore it from a backup.",
             Self::KeyFileExists => "An encrypted key file already exists. Importing never replaces one.",
@@ -285,6 +285,11 @@ pub fn read_plain_key() -> Result<SecretKey, KeyStoreError> {
     } else {
         return Err(KeyStoreError::PlainKeyNotSet);
     };
+    parse_plain_key(&text)
+}
+
+/// A plain key as an nsec or in hex, with surrounding whitespace allowed.
+pub fn parse_plain_key(text: &str) -> Result<SecretKey, KeyStoreError> {
     let text = text.trim();
     SecretKey::from_bech32(text).or_else(|_| SecretKey::parse(text)).map_err(|_| KeyStoreError::PlainKeyInvalid)
 }

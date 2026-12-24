@@ -93,6 +93,7 @@ A change to any of these needs the security review:
   `backend/src/main.rs`, which encrypt, decrypt and load the key and the secrets, add and remove
   identities at the command line (`import-key --add`, and `remove-key` for a member's own key, #138),
   and seed the first administrator
+- `setup.sh` and `backend/src/setup.rs`, which create a new installation's secrets and key
 - `backend/src/backup.rs`, which writes and restores the encrypted backup archives
 - `backend/src/console_signing.rs` and the signing route in `backend/src/identities_api.rs`, which
   sign an identity's profile, follows and relays for an administrator or a lead of its department

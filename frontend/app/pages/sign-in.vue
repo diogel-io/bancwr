@@ -12,6 +12,7 @@ const auth = useAuth()
 /** What each refusal means to the person signing in. */
 const REASONS: Record<string, string> = {
   wrong_url: `This page's address does not match the address Bancwr is configured with (NUXT_SITE_ORIGIN). Open Bancwr at its configured address.`,
+  bad_origin: `This page's address does not match the address Bancwr is configured with (NUXT_SITE_ORIGIN). Open Bancwr at its configured address.`,
   stale_event: 'The signature arrived too late. Try again.',
   expired_challenge: 'The sign-in request expired. Try again.',
   unknown_challenge: 'The sign-in request expired. Try again.',
@@ -32,6 +33,10 @@ async function finish(result: SignInResult, method: SignerMethod): Promise<strin
     await auth.refresh()
     await navigateTo('/no-access')
     return undefined
+  }
+  // Not about the member's key, so it must not read as a refusal of it.
+  if (result.status === 503) {
+    return 'Bancwr can\'t reach its bunker, so nobody can sign in yet. This is not a problem with your key. Whoever runs Bancwr can find the cause with ./setup.sh check.'
   }
   return (result.reason && REASONS[result.reason]) ?? 'Sign-in was refused. Try again.'
 }

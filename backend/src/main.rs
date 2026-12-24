@@ -5,6 +5,7 @@ use bunker::member_proof::MemberProof;
 use bunker::db::{Database, SeedOutcome};
 use bunker::key_store::{self, Unlock};
 use bunker::relay::RelayClient;
+use bunker::setup;
 use bunker::server::{create_locked_router, create_router, shutdown_signal, LockedState};
 use bunker::state::AppState;
 use bunker::signer::Signer;
@@ -23,6 +24,10 @@ fn main() -> anyhow::Result<()> {
                 std::process::exit(1);
             }
         }
+    }
+    // `bunker init`: prepares a new installation, for setup.sh. Starts nothing.
+    if std::env::args().nth(1).as_deref() == Some("init") {
+        std::process::exit(init());
     }
     // `bunker import-key`: encrypts the plain key once (#94). Needs no runtime and starts nothing.
     if std::env::args().nth(1).as_deref() == Some("import-key") {
@@ -121,6 +126,77 @@ fn restore() -> i32 {
         }
         Err(error) => backup_failed("restore", &error),
     }
+}
+
+/// `bunker init` (`bunker::setup`): creates the root credential, the backup passphrase and the
+/// bunker's key where they are missing, at BANCWR_ROOT_KEY_FILE, BANCWR_BACKUP_KEY_FILE and beside
+/// DATABASE_PATH, and checks the ones that exist. Safe to run again.
+///
+/// - `--admin <npub or hex>` checks the first administrator's key.
+/// - `--import` reads an existing key from standard input instead of generating one.
+/// - `--uid <uid>` hands the files and their directories to that user, for a run as the container's
+///   root. `--sessions <dir>` hands over the frontend's session directory too.
+///
+/// The last line on standard output is `Public key: <npub>`, which setup.sh reads. Returns the exit
+/// code.
+fn init() -> i32 {
+    let _ = dotenvy::dotenv();
+    let args: Vec<String> = std::env::args().skip(2).collect();
+    match init_with(&args) {
+        Ok(outcome) => {
+            let state = |created: bool| if created { "created" } else { "already there, checked" };
+            println!("Root credential: {}", state(outcome.created_root_key));
+            println!("Backup passphrase: {}", state(outcome.created_backup_key));
+            println!("Bunker key: {}", state(outcome.created_key));
+            println!("Public key: {}", outcome.public_key.to_bech32().unwrap_or_default());
+            0
+        }
+        Err(e) => {
+            eprintln!("Could not set up the bunker: {}", e.reason());
+            eprintln!("Detail: {}", e);
+            1
+        }
+    }
+}
+
+fn init_with(args: &[String]) -> Result<setup::Outcome, setup::SetupError> {
+    use std::io::Read;
+    use std::path::{Path, PathBuf};
+    if key_store::plain_key_configured() {
+        return Err(setup::SetupError::PlainKeyConfigured);
+    }
+    let path_from = |name: &str| std::env::var(name).ok().map(|v| v.trim().to_string()).filter(|v| !v.is_empty()).map(PathBuf::from);
+    let root_key_path = path_from(key_store::ROOT_KEY_FILE_ENV).ok_or(key_store::KeyStoreError::RootKeyNotSet)?;
+    let backup_key_path = path_from(backup::BACKUP_KEY_FILE_ENV).ok_or(backup::BackupError::PassphraseNotSet)?;
+    let uid = match named_argument(args, "--uid") {
+        Some(uid) => Some(uid.parse::<u32>().map_err(|e| setup::SetupError::Ownership(std::io::Error::other(e)))?),
+        None => None,
+    };
+    let import = if args.iter().any(|a| a == "--import") {
+        let mut text = zeroize::Zeroizing::new(String::new());
+        // Far more than a key needs, so the wrong file is refused rather than read whole.
+        std::io::stdin().lock().take(4096).read_to_string(&mut text).map_err(key_store::KeyStoreError::PlainKeyUnreadable)?;
+        Some(key_store::parse_plain_key(&text)?)
+    } else {
+        None
+    };
+    let db_path = database_path();
+    let key_path = key_store::key_path(&db_path);
+    let outcome = setup::run(setup::Plan {
+        db_path: PathBuf::from(&db_path),
+        key_path: key_path.clone(),
+        root_key_path: root_key_path.clone(),
+        backup_key_path: backup_key_path.clone(),
+        admin: named_argument(args, "--admin"),
+        import,
+    })?;
+    if let Some(uid) = uid {
+        let sessions = named_argument(args, "--sessions").map(PathBuf::from);
+        let directories: Vec<&Path> =
+            [Path::new(&db_path).parent(), root_key_path.parent(), sessions.as_deref()].into_iter().flatten().collect();
+        setup::hand_over(uid, &[&root_key_path, &backup_key_path], &[&key_path], &directories)?;
+    }
+    Ok(outcome)
 }
 
 /// `--label <text>` or `--label=<text>` among the command's arguments.
