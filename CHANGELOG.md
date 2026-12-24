@@ -1,5 +1,22 @@
 # Changelog
 
+## [0.3.0](https://github.com/diogel-io/bancwr/compare/v0.2.1...v0.3.0) (2026-12-24)
+
+
+### Features
+
+* **connections:** add a long-form posting preset for tokens ([f308242](https://github.com/diogel-io/bancwr/commit/f30824297d13f1f1b6ecb80cec8e245fb36bc0f3))
+* **connections:** add a long-form posting preset for tokens ([8a67825](https://github.com/diogel-io/bancwr/commit/8a6782574d31a02d4ff6fe85c89887feaed2eb52))
+* install and configure Bancwr with one command ([cb94e51](https://github.com/diogel-io/bancwr/commit/cb94e510f12b8c9fe917fdb465e9d0d0dddaf14d))
+* install and configure Bancwr with one command ([471784a](https://github.com/diogel-io/bancwr/commit/471784a9f7c0e6b429ab3cc59a717e501fdefcae))
+* **sign-in:** connect a remote signer by scanning a QR code ([c70580a](https://github.com/diogel-io/bancwr/commit/c70580a692cc017de6cb68bc46eabe59cf1ecbe0))
+* **sign-in:** connect a remote signer by scanning a QR code ([0857955](https://github.com/diogel-io/bancwr/commit/085795528570c3f3066eac44cc6787320064957b))
+
+
+### Bug Fixes
+
+* say plainly when the image is too old for setup.sh ([097ac95](https://github.com/diogel-io/bancwr/commit/097ac954483cd4673c579edac6b0028e69dc163b))
+
 ## [0.2.1](https://github.com/diogel-io/bancwr/compare/v0.2.0...v0.2.1) (2026-12-11)
 
 
