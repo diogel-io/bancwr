@@ -12,6 +12,7 @@ const APP = resolve(__dirname, '../app')
 /** Images that never load from another host, so need no policy. */
 const LOCAL_IMAGES: Record<string, string> = {
   'components/DiogelLogo.vue': 'bundled logo files, served by Bancwr itself',
+  'components/SignerConnect.vue': 'the QR code is a data: URL generated in the browser',
   'components/connections/IssueToken.vue': 'the QR code is a data: URL generated in the browser'
 }
 

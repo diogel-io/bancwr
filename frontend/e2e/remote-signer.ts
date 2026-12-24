@@ -6,7 +6,14 @@ import { finalizeEvent, getPublicKey } from 'nostr-tools/pure'
 import { decode } from 'nostr-tools/nip19'
 import * as nip44 from 'nostr-tools/nip44'
 
-export function startRemoteSigner(nsec: string, relay: string): { pubkey: string, stop: () => void } {
+export interface TestSigner {
+  pubkey: string
+  /** Answers an app's nostrconnect:// code, as a signer does once its user scans and approves it. */
+  answerCode: (uri: string) => Promise<void>
+  stop: () => void
+}
+
+export function startRemoteSigner(nsec: string, relay: string): TestSigner {
   const key = decode(nsec).data as Uint8Array
   const pubkey = getPublicKey(key)
   const pool = new SimplePool()
@@ -35,6 +42,16 @@ export function startRemoteSigner(nsec: string, relay: string): { pubkey: string
 
   return {
     pubkey,
+    async answerCode(uri) {
+      const code = new URL(uri)
+      const response = finalizeEvent({
+        kind: 24133,
+        created_at: Math.floor(Date.now() / 1000),
+        tags: [['p', code.hostname]],
+        content: nip44.encrypt(JSON.stringify({ id: 'connect', result: code.searchParams.get('secret') }), nip44.getConversationKey(key, code.hostname))
+      }, key)
+      await Promise.any(pool.publish(code.searchParams.getAll('relay'), response))
+    },
     stop: () => {
       subscription.close()
       pool.destroy()

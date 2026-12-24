@@ -4,11 +4,12 @@
 // The client keypair is disposable and is not the user's key (NIP-46). It lives in this tab's
 // sessionStorage, so later signing (#30) can reuse the connection, and is deleted on sign-out,
 // after a courtesy `logout` to the signer.
-import { BunkerSigner } from 'nostr-tools/nip46'
-import { generateSecretKey } from 'nostr-tools/pure'
+import { BunkerSigner, createNostrConnectURI } from 'nostr-tools/nip46'
+import { generateSecretKey, getPublicKey } from 'nostr-tools/pure'
 import { bytesToHex, hexToBytes } from 'nostr-tools/utils'
 import type { NostrSigner } from '~/utils/nostr-sign-in'
-import { parseBunkerUri, type BunkerPointer } from '~/utils/nip46'
+import { codeRelays, parseBunkerUri, type BunkerPointer } from '~/utils/nip46'
+import { DEFAULT_PROFILE_RELAYS, parseRelayList } from '~/utils/profile-relays'
 /** A NIP-46 signer as the app uses it: signing, and which key it signs with. */
 export interface RemoteSigner extends NostrSigner {
   getPublicKey(): Promise<string>
@@ -20,7 +21,10 @@ export const CONNECT_TIMEOUT_MS = 30_000
 /** Inside the 120 s window a sign-in event is valid for (ADR rule 5), allowing for the round trip. */
 export const SIGN_TIMEOUT_MS = 110_000
 
-export type Nip46Phase = 'idle' | 'connecting' | 'signing' | 'awaiting-approval'
+/** How long a QR code waits to be scanned and approved. */
+export const SCAN_TIMEOUT_MS = 300_000
+
+export type Nip46Phase = 'idle' | 'waiting-for-scan' | 'connecting' | 'signing' | 'awaiting-approval'
 
 export class Nip46Cancelled extends Error {
   constructor() {
@@ -37,6 +41,7 @@ export function useNip46() {
   const phase = useState<Nip46Phase>('nip46-phase', () => 'idle')
   /** A URL the signer asked the user to open to approve (NIP-46 auth_url); never opened for them. */
   const approvalUrl = useState<string | undefined>('nip46-approval-url', () => undefined)
+  const config = useRuntimeConfig().public
 
   /** Connects to the signer in `uri` and returns a NostrSigner that signs through it. */
   async function connect(uri: string): Promise<RemoteSigner> {
@@ -53,6 +58,50 @@ export function useNip46() {
     await guarded(signer.connect(), CONNECT_TIMEOUT_MS, 'The signer did not answer. Check the relay in the connection string, and that the signer is online.')
 
     return wrap(signer)
+  }
+
+  /**
+   * Connects to whichever signer scans a fresh `nostrconnect://` code, which `show` is given to
+   * display. Anyone who sees the code can answer it with their own key, so the caller must check or
+   * confirm the key before using the signer. No permissions are asked for: the signer's user
+   * approves each request.
+   */
+  async function connectByCode(show: (uri: string) => void): Promise<RemoteSigner> {
+    await close()
+    const configured = parseRelayList(config.profileRelays)
+    const relays = codeRelays(configured.length ? configured : DEFAULT_PROFILE_RELAYS)
+    const clientKey = generateSecretKey()
+    const uri = createNostrConnectURI({
+      clientPubkey: getPublicKey(clientKey),
+      relays,
+      secret: bytesToHex(crypto.getRandomValues(new Uint8Array(16))),
+      name: 'Bancwr',
+      url: window.location.origin
+    })
+
+    phase.value = 'waiting-for-scan'
+    show(uri)
+    const waiting = new AbortController()
+    try {
+      const signer = await guarded(
+        BunkerSigner.fromURI(clientKey, uri, { onauth, skipSwitchRelays: true }, waiting.signal).catch(() => {
+          throw new Error('The connection to the relays was lost before a signer answered. Show a new code and try again.')
+        }),
+        SCAN_TIMEOUT_MS,
+        'No signer answered the code in time. Show a new code and try again.'
+      )
+      live = signer
+      // The secret has done its work, and resuming needs only the signer's key and relays.
+      const pointer: BunkerPointer = { pubkey: signer.bp.pubkey, relays: signer.bp.relays, secret: null }
+      sessionStorage.setItem(STORAGE_KEY, JSON.stringify({ clientKey: bytesToHex(clientKey), pointer }))
+      // Signers commonly ask their user before saying which key they hold.
+      phase.value = 'awaiting-approval'
+      return wrap(signer, SIGN_TIMEOUT_MS)
+    } catch (failure) {
+      // Stop listening, so a signer that answers late connects to nothing.
+      waiting.abort()
+      throw failure
+    }
   }
 
   /**
@@ -76,7 +125,7 @@ export function useNip46() {
     phase.value = 'awaiting-approval'
   }
 
-  function wrap(signer: BunkerSigner): RemoteSigner {
+  function wrap(signer: BunkerSigner, keyTimeout = CONNECT_TIMEOUT_MS): RemoteSigner {
     return {
       signEvent: async (template) => {
         phase.value = 'signing'
@@ -88,7 +137,7 @@ export function useNip46() {
           if (phase.value === 'signing' || phase.value === 'awaiting-approval') phase.value = 'idle'
         }
       },
-      getPublicKey: () => guarded(signer.getPublicKey(), CONNECT_TIMEOUT_MS, 'The signer did not answer.')
+      getPublicKey: () => guarded(signer.getPublicKey(), keyTimeout, 'The signer did not answer.')
     }
   }
 
@@ -140,5 +189,5 @@ export function useNip46() {
     })
   }
 
-  return { phase, approvalUrl, connect, resume, cancel, settle, forget }
+  return { phase, approvalUrl, connect, connectByCode, resume, cancel, settle, forget }
 }

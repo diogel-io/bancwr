@@ -186,7 +186,8 @@ identities, for its profile, follows, relays and profile image uploads (#150).
 Open Bancwr at `NUXT_SITE_ORIGIN` and sign in with a key registered in the vault, through either:
 
 - a Nostr browser extension (NIP-07), or
-- a remote signer (NIP-46), by pasting its `bunker://` connection string.
+- a remote signer (NIP-46), such as Symudol on a phone: choose **Show QR code** and scan it with the
+  signer, or paste the signer's `bunker://` connection string.
 
 Before anything is signed, Bancwr shows the key your signer chose and asks you to continue as it
 (#70). Extensions decide which key signs, and some, such as Porwr, keep using the key a site first

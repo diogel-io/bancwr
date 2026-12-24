@@ -79,7 +79,8 @@ NUXT_SITE_ORIGIN=http://localhost:3001
 ```
 
 Plain `http://` is accepted only for localhost; anywhere else Bancwr must be served over HTTPS (see
-the root README). Sign in with a NIP-07 extension or a NIP-46 `bunker://` string.
+the root README). Sign in with a NIP-07 extension or a NIP-46 remote signer: scan the
+QR code with it, or paste its `bunker://` string.
 
 `BANCWR_ADMIN_PUBKEY` must be your own key, never the bunker's. The bunker key can
 never sign in (403 `bunker_key`) or be registered, because the bunker signs for others (sign-in
@@ -296,6 +297,15 @@ all reach hosts Bancwr doesn't run. None of them is told which Bancwr is calling
 
 The image hosts still see the reader's IP address, as with any picture loaded from the web.
 
+### Signing in with a QR code
+
+**Show QR code** in `SignerConnect` shows a fresh `nostrconnect://` code for a remote signer to scan
+(`useNip46().connectByCode`), or to copy. The browser waits up to 5 minutes for the signer on up to
+three of the `NUXT_PUBLIC_PROFILE_RELAYS`, which must accept NIP-46 events (kind 24133). `ws://`
+relays are left out when there are `wss://` ones, since signers refuse a code that names any. The
+code asks for no permissions, so the signer's user approves each request. Whoever sees the code can
+answer it with their own key, which is why the key is confirmed next.
+
 ### Signing in: confirming the key
 
 `SignerConnect` asks the signer which key it holds and shows it (name and picture from its kind 0
@@ -303,7 +313,7 @@ when found within 3 s, `utils/key-profile.ts`; otherwise the npub) with **Contin
 another key** before anything is signed (#70). An extension decides the key, and Porwr binds each
 site to the key it first connected with, whatever is selected, so a member could otherwise sign in
 as a key they did not mean. **Use another key** signs nothing and says how to switch: disconnect
-the site in the extension, or paste another `bunker://` string. A signer that then signs with a key
+the site in the extension, or connect another remote signer. A signer that then signs with a key
 other than the one confirmed is refused. Reconnecting a signer (`expectedPubkey`) skips the
 confirmation: it already refuses any other key. `/profile`, `/follows` and `/relays` show whose
 data they edit (`SignedInAs`).
