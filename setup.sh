@@ -344,16 +344,18 @@ cmd_install() {
   "$engine" image inspect "$image" >/dev/null 2>&1 || "$engine" pull "$image" ||
     die "could not download $image."
 
-  made=$(initialise run_init 2>&1) || {
-    printf '%s\n' "$made" >&2
+  status=0
+  made=$(initialise run_init 2>&1) || status=$?
+  npub=$(printf '%s\n' "$made" | sed -n 's/^Public key: //p')
+  if [ "$status" -ne 0 ] || [ -z "$npub" ]; then
     case $made in
       *"Could not set up the bunker:"*) ;;
-      *) say "If $image is older than this script, use the script and compose.yaml from the same release." >&2 ;;
+      # 125 to 127 are the engine's own failures. Otherwise the bunker ran and didn't know `init`.
+      *) [ "$status" -ge 125 ] || die "$image is older than this script and can't be set up by it. Use setup.sh and compose.yaml from the same release: https://github.com/diogel-io/bancwr/releases" ;;
     esac
+    printf '%s\n' "$made" >&2
     exit 1
-  }
-  npub=$(printf '%s\n' "$made" | sed -n 's/^Public key: //p')
-  [ -n "$npub" ] || die "$image can't do this. Use setup.sh and compose.yaml from the same release."
+  fi
   printf '%s\n' "$made"
 
   if [ "$start" -eq 0 ]; then
