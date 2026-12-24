@@ -92,6 +92,7 @@ describe('SignerConnect, connecting a signer by QR code', () => {
     await flushPromises()
     expect(use).not.toHaveBeenCalled()
     expect(cancel).toHaveBeenCalled()
+    expect(component.find('[data-testid="signer-error"]').text()).toContain('not the key you are signed in with')
   })
 
   it('stops waiting when it is closed with a code on screen', async () => {
