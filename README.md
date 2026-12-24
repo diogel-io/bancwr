@@ -20,7 +20,7 @@ team and your apps, and tell us what breaks, what is unclear and what is missing
 You need a Linux server with Podman or Docker, and your own Nostr public key (npub).
 
 ```bash
-git clone --depth 1 --branch v0.2.1 https://github.com/diogel-io/bancwr # x-release-please-version
+git clone --depth 1 --branch v0.3.0 https://github.com/diogel-io/bancwr # x-release-please-version
 cd bancwr
 ./setup.sh --admin npub1... --origin https://bancwr.example
 ```
